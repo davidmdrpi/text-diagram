@@ -1071,7 +1071,7 @@
   try {
     const saved = JSON.parse(localStorage.getItem('text-diagram.conn') || '{}');
     if (typeof saved.dashed === 'boolean') conn.dashed = saved.dashed;
-    if (typeof saved.arrow === 'boolean') conn.arrow = saved.arrow;
+    if (typeof saved.arrow === 'boolean' || saved.arrow === 'both') conn.arrow = saved.arrow;
   } catch (_) { /* storage unavailable: defaults */ }
   const dashedBtn = $('toggle-conn-dashed');
   const arrowBtn = $('toggle-conn-arrow');
@@ -1082,15 +1082,21 @@
       ? 'Connections: dashed lines (click for solid)'
       : 'Connections: solid lines (click for dashed)';
     dashedBtn.setAttribute('aria-pressed', String(conn.dashed));
-    arrowBtn.textContent = conn.arrow ? '─▸' : '──';
-    arrowBtn.title = conn.arrow
-      ? 'Connections end in an arrowhead (click for plain lines)'
-      : 'Connections are plain lines (click to add an arrowhead)';
-    arrowBtn.setAttribute('aria-pressed', String(conn.arrow));
+    // three states: arrow at the end → arrows at both ends → plain line
+    arrowBtn.textContent = conn.arrow === 'both' ? '◂─▸' : conn.arrow ? '─▸' : '──';
+    arrowBtn.title = conn.arrow === 'both'
+      ? 'Connections get an arrowhead at both ends (click for plain lines)'
+      : conn.arrow
+        ? 'Connections end in an arrowhead (click for arrowheads at both ends)'
+        : 'Connections are plain lines (click to add an arrowhead)';
+    arrowBtn.setAttribute('aria-pressed', conn.arrow === 'both' ? 'mixed' : String(conn.arrow));
     try { localStorage.setItem('text-diagram.conn', JSON.stringify({ dashed: conn.dashed, arrow: conn.arrow })); } catch (_) { /* ignore */ }
   }
   dashedBtn.addEventListener('click', () => { conn.dashed = !conn.dashed; renderConnToggles(); });
-  arrowBtn.addEventListener('click', () => { conn.arrow = !conn.arrow; renderConnToggles(); });
+  arrowBtn.addEventListener('click', () => {
+    conn.arrow = conn.arrow === true ? 'both' : conn.arrow === 'both' ? false : true;
+    renderConnToggles();
+  });
   renderConnToggles();
 
   // A pending start belongs to the exact diagram it was placed in: any change to the text
@@ -1134,13 +1140,13 @@
     const res = Grid2DEditor.connectTo(editor.value, conn.pending, cell.r, cell.c, { dashed: conn.dashed, arrow: conn.arrow });
     setPending(null);
     if (res.error) res.error += ' (connection cancelled)';
-    applyGridOperationResult(res, 'Connected');
+    applyGridOperationResult(res, res.note ? `Connected (${res.note})` : 'Connected');
   }
 
   /** While a connection is pending the menu is just: connect here, or cancel. */
   function openPendingMenu(ev, cell) {
     const t = Grid2DEditor.connectionTarget(editor.value, cell.r, cell.c);
-    const style = `${conn.dashed ? 'dashed' : 'solid'}${conn.arrow ? ', arrow' : ''}`;
+    const style = `${conn.dashed ? 'dashed' : 'solid'}${conn.arrow === 'both' ? ', arrows both ends' : conn.arrow ? ', arrow' : ''}`;
     const to = !t ? '' : t.kind === 'wall' ? ` to “${t.hit.name}”` : t.kind === 'wire' ? ' to this line' : '';
     ctxMenu.appendChild(menuHeader(`Connection${to}`));
     if (t) ctxMenu.appendChild(menuItem(`→ Connect to here (${style})`, () => connectPendingAt(cell)));
@@ -1704,7 +1710,10 @@
     if (caretInBlankSpace()) {
       const { r, c } = getCursorRC();
       const lines = editor.value.split('\n');
-      const free = text.split('\n').every((l, i) => (lines[r + i] || '').slice(c, c + l.length).trim() === '');
+      // overwriteBlock writes the whole rectangle (short lines padded to the widest), so all
+      // of it must be empty, not just each line's own text
+      const w = Math.max(...text.split('\n').map((l) => l.length));
+      const free = text.split('\n').every((_, i) => (lines[r + i] || '').slice(c, c + w).trim() === '');
       if (free) return applyGridOperationResult({ ...G.overwriteBlock(editor.value, r, c, text) }, 'Pasted where you clicked');
     }
     const res = toggleAutofit.checked && !modes.overwrite ? boxEdit({ type: 'insert', text: clip }) : null;

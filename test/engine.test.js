@@ -2415,3 +2415,22 @@ test('routing keeps a new connection in its own lane, not right beside an existi
   assert.equal(runs.length, 2, res.text);
   assert.ok(Math.abs(runs[0] - runs[1]) >= 2, res.text);
 });
+
+test('a connection with arrowheads at both ends: each head has a straight shaft; no room falls back to one head', () => {
+  const t = '+-------+          +-------+\n| A     |          | B     |\n+-------+          +-------+\n\n\n\n+-------+\n| C     |\n+-------+';
+  let res = Grid2DEditor.connectPorts(t, { r: 1, c: 8 }, { r: 1, c: 19 }, { arrow: 'both' });
+  assert.equal(res.text.split('\n')[1], '| A     |<-------->+ B     |');
+  res = Grid2DEditor.connectPorts(t, { r: 2, c: 3 }, { r: 6, c: 3 }, { arrow: 'both' });
+  assert.deepEqual(res.text.split('\n').slice(3, 6).map((l) => l[3]), ['^', '|', 'v']);
+  // free space to free space
+  res = Grid2DEditor.connectPorts(t, { r: 4, c: 12 }, { r: 4, c: 20 }, { arrow: 'both' });
+  assert.equal(res.text.split('\n')[4].trim(), '<------->');
+  // plain ditaa reads both heads as arrowheads
+  const strict = new DitaaParser().parse(res.text);
+  assert.equal(strict.arrows.length, 2);
+  // too tight for a shaft behind the start head: still connected, end head only, with a note
+  res = Grid2DEditor.connectPorts(t, { r: 2, c: 4 }, { r: 1, c: 19 }, { arrow: 'both' });
+  assert.ok(!res.error, res.error);
+  assert.match(res.note, /only the end/);
+  assert.equal(new DitaaParser().parse(res.text).arrows.length, 1);
+});

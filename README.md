@@ -159,9 +159,11 @@ The line is routed with horizontal and vertical segments, leaving and entering t
 angles, around boxes and text. Where it has to cross a container's wall, or another line, the
 crossing becomes a `+`. If the exact end cell can't be reached cleanly, the nearest cell on the
 same wall that can is used. Two toolbar toggles set the style for every connection: solid `──` or
-dashed `┄┄`, and arrowhead `─▸` or plain line. Everything drawn is plain ditaa: a dashed line
-alternates `-=-=` (or `|:|:`), and an arrowhead always has a shaft (boxes one character apart have
-no room for an arrow, only a plain line).
+dashed `┄┄`; and arrowhead at the end `─▸`, arrowheads at both ends `◂─▸`, or plain line `──`
+(click to go round the three). Everything drawn is plain ditaa: a dashed line alternates `-=-=`
+(or `|:|:`), and an arrowhead always has a straight shaft (boxes one character apart have no room
+for an arrow, only a plain line; where the start of a two-headed line has no room for one, it gets
+the end's arrowhead only, and the status line says so).
 
 Every toolbar button explains itself on hover (nothing pops up over the drawing: errors show
 in red in the status line under the editor, other messages in the status line under the preview). Stamp buttons chain: `+Box+` → `──>` → `+Box+` places each new box on the arrow tip.

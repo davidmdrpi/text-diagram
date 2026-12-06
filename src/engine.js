@@ -3651,7 +3651,8 @@
      * segments, leaving and entering walls at right angles, around boxes and text. It may
      * cross a container's wall (that cell becomes '+') or, when there is no other way,
      * another line (the crossing becomes '+'); both cost extra, as do turns, so it prefers
-     * clean routes. The arrowhead (opts.arrow) goes on the end unless it joins a line.
+     * clean routes. The arrowhead (opts.arrow) goes on the end unless it joins a line;
+     * opts.arrow 'both' puts one on the start as well.
      * opts: { dashed, arrow }. Returns { text, cursorR, cursorC } or { error }.
      */
     static connectPorts(rawText, a, b, opts = {}) {
@@ -3737,6 +3738,10 @@
       // Dijkstra over (cell, direction)
       const TURN = 3;
       const withHead = opts.arrow !== false && kindB !== 'wire';
+      // opts.arrow 'both': an arrowhead on the start too (not where it joins a line), with a
+      // straight shaft behind it, like the end's
+      const startHead = opts.arrow === 'both' && kindA !== 'wire';
+      const depth = new Map(); // cells from the start along the best path
       const key = (r, c, d) => (r * C + c) * 4 + d;
       const dist = new Map(), prev = new Map(), crossAt = new Set();
       const heap = [];
@@ -3767,6 +3772,7 @@
           const k = key(a.r, a.c, d);
           dist.set(k, 0);
           prev.set(k, null);
+          depth.set(k, 0);
           push(0, a.r, a.c, d);
         }
       }
@@ -3777,6 +3783,7 @@
         const k = key(r, c, d);
         dist.set(k, e.cost);
         prev.set(k, null);
+        depth.set(k, 0);
         push(e.cost, r, c, d);
       }
       const goals = new Map(); // key -> true when arriving there moving into b
@@ -3792,26 +3799,38 @@
         if (cost > dist.get(k)) continue;
         // (plain ditaa: an arrowhead needs a shaft, so the head can't be the route's only cell)
         const headOnly = withHead && prev.get(k) === null && kindA !== 'free';
-        if (goals.has(k) && !crossAt.has(r * C + c) && !headOnly) { found = k; break; }
+        // (with both heads: head, shaft, ..., head)
+        const tooShort = startHead && depth.get(k) < (withHead ? 2 : 1);
+        if (goals.has(k) && !crossAt.has(r * C + c) && !headOnly && !tooShort) { found = k; break; }
         const here = crossAt.has(r * C + c);
         for (let nd = 0; nd < 4; nd++) {
           if (nd === (d + 2) % 4) continue;
           if (here && nd !== d) continue;
           if (nd !== d && !cornerOk(r, c, d, nd)) continue;
+          // the start head and its shaft go straight: no turn on them
+          if (startHead && nd !== d && depth.get(k) < 2) continue;
           const nr = r + DIRS[nd][0], nc = c + DIRS[nd][1];
           const e = enter(nr, nc, nd);
           if (!e) continue;
           const nk = key(nr, nc, nd);
           // the cell before the arrowhead is its shaft: straight on into it, not a corner or crossing
           if (withHead && goals.has(nk) && (nd !== d || here)) continue;
+          if (startHead && e.cross && depth.get(k) < 1) continue; // nor a crossing on the shaft
           const ncost = cost + e.cost + (nd !== d ? TURN : 0) + (nearWall(nr, nc) ? 4 : 0) + (besideLine(nr, nc, nd) ? 4 : 0);
           if (ncost < (dist.has(nk) ? dist.get(nk) : Infinity)) {
             dist.set(nk, ncost);
             prev.set(nk, k);
+            depth.set(nk, depth.get(k) + 1);
             if (e.cross) crossAt.add(nr * C + nc);
             push(ncost, nr, nc, nd);
           }
         }
+      }
+      if (found === null && startHead) {
+        // no room for the start's shaft: still connect, with the end's arrowhead only
+        const res = this.connectPorts(rawText, a, b, { ...opts, arrow: true });
+        if (!res.error) res.note = 'no room for a straight shaft behind the start arrowhead, so only the end has one';
+        return res;
       }
       if (found === null) return { error: 'No route found between the two points (boxes or text are in the way)' };
 
@@ -3846,6 +3865,7 @@
         if (crossing || inD !== outD) ch = '+';
         else ch = Grid2DEditor.lineChar(horiz(inD), opts.dashed, i);
         if (i === cells.length - 1 && opts.arrow !== false && kindB !== 'wire') ch = HEAD[intoB];
+        else if (i === 0 && startHead && cells.length > 1) ch = HEAD[(cells[1].d + 2) % 4]; // pointing back at the start
         g[cell.r][cell.c] = ch;
       });
       if (kindA === 'wire') g[a.r][a.c] = join(a, cells[0].d);
