@@ -13,12 +13,14 @@ your computer), so nothing you draw, import or export leaves your machine.
 ## Usage
 
 Type or paste ASCII in the left pane;
-the right pane renders it. Click a box (in the text or the preview) to select it, then:
+the right pane renders it. First pick which ditaa you're drawing for with the **ditaa** switch
+above the preview: **Studio**, **0.10** (the default) or **0.9** (see [Which ditaa](#which-ditaa)).
+Click a box or a line (in the text or the preview) to select it, then:
 
 | Action | Buttons | Keys |
 | --- | --- | --- |
-| Move box (or the selected block) | ← ↑ ↓ → | `Alt+Arrows` |
-| Resize box | +W −W +H −H | `Alt+Shift+Arrows` |
+| Move box, line (or the selected block) | ← ↑ ↓ → | `Alt+Arrows` |
+| Resize box (on the side the caret is near) | +W −W +H −H | `Alt+Shift+Arrows` |
 | Toggle shape / color tag | `{c}` `{s}` `{d}` `cBLU` … | |
 | Delete the block selection, or the line / box at the caret | ⌫ | right-click → *Delete …* |
 | Undo / redo | ↶ ↷ | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) |
@@ -44,7 +46,26 @@ inserting text naturally pushes the rest of a line along:
   ordinary text editing, so you can always adjust anything by hand. (Toolbar and right-click
   actions that would break another box are refused with a red message instead.)
 
-The +W / −W buttons follow the same rule (only the box's own lines shift).
+The +W / −W buttons follow the same rule (only the box's own lines shift). **Resizing works on
+the side you point at**: with the caret on or near a box's left wall (within two cells, and nearer
+it than the right one) +W / −W move the left wall, out or in; near the top wall +H / −H move the
+top wall. Anywhere else they move the right / bottom wall as before. The caret stays by the wall
+that moved, so pressing again keeps going on that side. When there's no room at the left (or top)
+edge, the rest of the drawing moves over to make it.
+
+**Moving lines:** a line (connection) is selected like a box: put the caret on it, or click it in
+the preview (it's highlighted in both). The arrow buttons and `Alt+Arrows` then move it, keeping it
+connected:
+
+- a straight line between two boxes moves sideways with both its ends, which slide along the
+  walls (as far as the walls go);
+- on a line with bends, the run (straight part) under the caret moves sideways; the runs on either
+  side grow or shrink to follow, and an end on a wall slides along that wall. Asked to move a run
+  along its own length, the run next to it on that side moves instead (so ← on a left-right run
+  moves the run at its left end);
+- the line keeps its style (dashed, arrowheads, `+` connection points); a move that would leave a
+  wall, fold the line back on itself, put a bend against a wall or leave an arrowhead without its
+  shaft is refused with a message saying why.
 
 **Boxes inside boxes** grow into the empty space inside the box around them (typing, Enter,
 +W/+H): the outer box never resizes on its own. If there isn't enough room you're told so;
@@ -156,7 +177,10 @@ makes a `+`. An arrowhead goes on the end only when it ends on a wall or in empt
 leave a lone connection point on a wall, just type a `+`.
 
 The line is routed with horizontal and vertical segments, leaving and entering the walls at right
-angles, around boxes and text. Where it has to cross a container's wall, or another line, the
+angles, around boxes and text. A click that's a row or two off a straight line (a trackpad isn't
+that exact) still gets the straight line: the end slides along its wall onto the start's row (or
+column), or, when the end's box doesn't reach that far, the start's connection point slides to
+the end's row instead. Where it has to cross a container's wall, or another line, the
 crossing becomes a `+`. If the exact end cell can't be reached cleanly, the nearest cell on the
 same wall that can is used. Two toolbar toggles set the style for every connection: solid `──` or
 dashed `┄┄`; and arrowhead at the end `─▸`, arrowheads at both ends `◂─▸`, or plain line `──`
@@ -212,9 +236,9 @@ what you'll get. In particular:
 What the editor draws itself is written so that any ditaa reads it: dashed lines alternate `-=-=`,
 and an arrowhead always has a straight shaft.
 
-The **Extensions** checkbox above the preview (off by default) also reads this editor's own
-additions, marked *(extension)* below; *Export ditaa* turns them into plain ditaa. Choosing the
-inline-arrow example, or the `+^+` button, turns it on.
+**Studio** mode (the ditaa switch above the preview) also reads this editor's own additions, marked
+*(extension)* below; *Export ditaa* turns them into plain ditaa. Choosing the inline-arrow example,
+or the `+^+` button, switches to Studio.
 
 - **Boxes**: `+--+` corners, `/--\` and `\--/` rounded corners; `=` or `:` in a wall makes it dashed
   (`{*}` too, an extension).
@@ -270,6 +294,21 @@ one character each, so nothing moves), in labels, notes and legend lines, and sa
 swapped. Where the preview draws one as a line or arrowhead, ditaa will too, so it's left as it is.
 If you'd rather choose the wording yourself, write around them (`client side`, `to` or `→`
 instead of `->`); any non-ASCII character is printed as it is.
+
+### Which ditaa
+
+The **ditaa** switch above the preview sets which ditaa you're drawing for, from the start, so you
+don't find out at export time. It's remembered.
+
+| Mode | The preview | Editing | Export ditaa |
+| --- | --- | --- | --- |
+| **Studio** | plain ditaa plus the editor's extensions | everything | turns the extensions into plain ditaa |
+| **0.10** (default; also 0.11) | exactly what Java ditaa 0.10 draws | as usual | plain ditaa |
+| **0.9** | what the 2009 jar draws: colors by its later-tag-wins rule, special shapes only at the top level, gaps where a line crosses a wall, softly rounded corners, left-aligned text | a new shape keeps a blank row / column from other boxes; connections avoid crossing walls and, where they must, are written detached (`--- \| ---`, as 0.9 draws them) | the 0.9 export (below) |
+
+In 0.9 mode a mark next to the switch says ✓, or ⚠ with the number of things 0.9 will draw
+differently (hover it for the list: boxes taking a color from a tag inside them, nested special
+shapes, lines through walls, boxes without a gap), so you can fix them while drawing.
 
 ### ditaa 0.9 (the 2009 DITAA.JAR)
 

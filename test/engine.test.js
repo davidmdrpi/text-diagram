@@ -2434,3 +2434,133 @@ test('a connection with arrowheads at both ends: each head has a straight shaft;
   assert.match(res.note, /only the end/);
   assert.equal(new DitaaParser().parse(res.text).arrows.length, 1);
 });
+
+test('a click a row or two off a straight line still connects straight (end, or start, slides)', () => {
+  const t = '+-------+          +-------+\n| A     |          | B     |\n|       |          |       |\n|       |          +-------+\n+-------+';
+  // start on A's wall at row 2, click B's wall one row up: the end slides down to row 2
+  let s = Grid2DEditor.startConnection(t, 2, 8);
+  let r = Grid2DEditor.connectTo(s.text, s.port, 1, 19, { arrow: true });
+  assert.equal(r.text.split('\n')[2], '|       +--------->+       |');
+  // start at row 3, where B has no wall: the start slides up to the row clicked
+  s = Grid2DEditor.startConnection(t, 3, 8);
+  r = Grid2DEditor.connectTo(s.text, s.port, 2, 19, { arrow: true });
+  assert.deepEqual(r.text.split('\n').slice(2, 4), ['|       +--------->+       |', '|       |          +-------+']);
+  // three rows off is meant: it bends
+  const tall = '+-------+          +-------+\n| A     |          | B     |\n|       |          |       |\n|       |          |       |\n|       |          |       |\n+-------+          +-------+';
+  s = Grid2DEditor.startConnection(tall, 1, 8);
+  r = Grid2DEditor.connectTo(s.text, s.port, 4, 19, { arrow: true });
+  assert.equal(r.text.split('\n')[4].slice(19, 20), '+', 'ends where clicked');
+});
+
+test('resizing on the side the caret is near: left and top walls move out (and back)', () => {
+  const t = '      +-------+      +-----+\n      | A     |----->| B   |\n      +-------+      +-----+';
+  const A = parse(t).boxes.find((b) => b.lines[0] === 'A');
+  let r = Grid2DEditor.resizeBoxSide(t, A, 2, 0, 'left');
+  assert.deepEqual(r.text.split('\n'), ['    +---------+      +-----+', '    |   A     |----->| B   |', '    +---------+      +-----+']);
+  assert.equal(r.cursorC, 5, 'the caret stays just inside the moved wall');
+  // no room at the left edge: the rest of the diagram moves right
+  const edge = '+---+\n| B |\n+---+';
+  assert.equal(Grid2DEditor.resizeBoxSide(edge, parse(edge).boxes[0], 2, 0, 'left').text, '+-----+\n|   B |\n+-----+');
+  // top: the top wall moves up
+  r = Grid2DEditor.resizeBoxSide('\n\n' + edge, parse('\n\n' + edge).boxes[0], 0, 1, 'top');
+  assert.deepEqual(r.text.split('\n'), ['', '+---+', '|   |', '| B |', '+---+']);
+  // back in: the left wall moves right again
+  const wide = '+-----+\n|   B |\n+-----+';
+  assert.equal(Grid2DEditor.resizeBoxSide(wide, parse(wide).boxes[0], -2, 0, 'left').text, '  +---+\n  | B |\n  +---+');
+  // any other side: as before (right / bottom)
+  assert.equal(Grid2DEditor.resizeBoxSide(edge, parse(edge).boxes[0], 2, 0, null).text, Grid2DEditor.resizeBox(edge, parse(edge).boxes[0], 2, 0).text);
+});
+
+test('moving a line: a straight one slides its ends along the walls; a bent one moves a run and stays connected', () => {
+  const t = '+-------+          +-------+\n| A     |          | B     |\n|       +--------->+       |\n|       |          |       |\n+-------+          +-------+';
+  let r = Grid2DEditor.moveLine(t, 2, 12, -1, 0);
+  assert.equal(r.text.split('\n')[1], '| A     +--------->+ B     |');
+  assert.equal(r.text.split('\n')[2], '|       |          |       |', 'the old connection points are plain wall again');
+  assert.match(Grid2DEditor.moveLine(t, 2, 12, 0, 1).error, /runs left-right/);
+  assert.match(Grid2DEditor.moveLine(r.text, 1, 12, -1, 0).error, /leave the box/);
+  // an L: the vertical run moves left, its end sliding along B's top wall
+  const L = '+-------+\n| A     +-----+\n+-------+     |\n              |\n              v\n          +-------+\n          | B     |\n          +-------+';
+  r = Grid2DEditor.moveLine(L, 3, 14, 0, -1);
+  assert.deepEqual(r.text.split('\n').slice(1, 5), ['| A     +----+', '+-------+    |', '             |', '             v']);
+  assert.equal(new DitaaParser().parse(r.text).arrows.length, 1, 'the arrowhead stays');
+  // a Z: the middle run moves up, the runs either side follow
+  const Z = '+---+\n| A +---+\n+---+   |\n        |\n        +-------+\n                |\n                v\n            +-------+\n            | B     |\n            +-------+';
+  r = Grid2DEditor.moveLine(Z, 4, 12, -1, 0);
+  assert.deepEqual(r.text.split('\n').slice(1, 7), ['| A +---+', '+---+   |', '        +-------+', '                |', '                |', '                v']);
+  // asked along a run, its neighbour on that side moves: the Z's middle run, left
+  r = Grid2DEditor.moveLine(Z, 4, 12, 0, -1);
+  assert.deepEqual(r.text.split('\n').slice(1, 5), ['| A +--+', '+---+  |', '       |', '       +--------+']);
+  // dashed lines stay dashed
+  const D = '+---+      +---+\n| A |      | B |\n|   +-=-=->+   |\n|   |      |   |\n+---+      +---+';
+  r = Grid2DEditor.moveLine(D, 2, 7, 1, 0);
+  assert.match(r.text.split('\n')[3], /[=].*>/);
+  assert.equal(Grid2DEditor.traceLine(D, 0, 0), null, 'not on a line');
+});
+
+test('ditaa 0.9 dialect: colors by the later-tag-wins rule, nested shapes plain, gaps where a line crosses a wall', () => {
+  const t = [
+    '+-------------------+',
+    '| Outer             |',
+    '|  +------------+   |',
+    '|  | Mid  cGRE  |   |',
+    '|  | +-------+  |   |',
+    '|  | | DB {s}|  |   |',
+    '|  | | cYEL  |  |   |',
+    '|  | +-------+  |   |',
+    '|  +------------+   |',
+    '+-------------------+'
+  ].join('\n');
+  const as09 = new DitaaParser({ dialect: '0.9' }).parse(t).boxes;
+  const plain = new DitaaParser().parse(t).boxes;
+  assert.deepEqual(as09.map((b) => b.colorKey), ['cYEL', 'cYEL', 'cYEL'], 'every box around the last tag takes it');
+  assert.deepEqual(plain.map((b) => b.colorKey), [null, 'cGRE', 'cYEL'], 'each box its own tag (a nested container keeps its tag)');
+  assert.equal(as09[2].shape, 'rect');
+  assert.equal(as09[2].shape09, 'storage');
+  const svg = new DitaaParser({ dialect: '0.9' }).renderSVG(new DitaaParser({ dialect: '0.9' }).parse(t));
+  assert.match(svg, /text-anchor="start"/, 'left-aligned text');
+  // a line through a container's wall: two pieces with a gap at the wall
+  const x = '+----------+\n|  +--+    |\n|  |A +----+------+\n|  +--+    |      |\n+----------+      v\n               +----+\n               | B  |\n               +----+';
+  const near = (ws) => ws.filter((w) => w.y1 === w.y2 && w.y1 === 2.5 * 18 && w.x2 > 11.5 * 10 - 8 && w.x1 < 11.5 * 10 + 8);
+  assert.equal(near(new DitaaParser({ dialect: '0.9' }).parse(x).wires).length, 0, 'a gap either side of the wall');
+  assert.ok(near(new DitaaParser().parse(x).wires).length > 0, 'other versions draw it up to the wall');
+});
+
+test('ditaa 0.9 editing: a connection through a container wall is written detached; new shapes keep a gap', () => {
+  const t = '+--------------------+\n|  +-----+           |\n|  | A   |           |\n|  +-----+           |\n+--------------------+\n\n\n\n\n                          +-----+\n                          | B   |\n                          +-----+';
+  const r = Grid2DEditor.connectPorts(t, { r: 2, c: 9 }, { r: 9, c: 29 }, { dialect: '0.9' });
+  assert.equal(r.text.split('\n')[2], '|  | A   |---------- | ------+');
+  assert.equal(Grid2DEditor.connectPorts(t, { r: 2, c: 9 }, { r: 9, c: 29 }).text.split('\n')[2], '|  | A   |-----------+-------+', 'other modes: a + on the wall');
+  // corner to corner, no blank row or column between
+  const box = '+-----+\n| A   |\n+-----+';
+  assert.match(Grid2DEditor.insertShapeAt(box, 3, 7, 'box', { dialect: '0.9' }).error, /blank row or column/);
+  assert.ok(!Grid2DEditor.insertShapeAt(box, 4, 8, 'box', { dialect: '0.9' }).error);
+  assert.ok(!Grid2DEditor.insertShapeAt(box, 3, 7, 'box').error, 'other modes allow it');
+});
+
+test('regression (PR #17 review): a free line can\'t be moved past the top or left edge (nothing is erased)', () => {
+  assert.match(Grid2DEditor.moveLine('--->', 0, 1, -1, 0).error, /past the edge/);
+  assert.match(Grid2DEditor.moveLine('|\n|\nv', 1, 0, 0, -1).error, /past the edge/);
+  // the other way it moves
+  assert.equal(Grid2DEditor.moveLine('|\n|\nv', 1, 0, 0, 1).text, ' |\n |\n v');
+  assert.equal(Grid2DEditor.moveLine('--->', 0, 1, 1, 0).text, '\n--->');
+});
+
+test('regression (PR #17 review): resizing from the top works on . \' rounded boxes, and neighbours stay', () => {
+  const P = new DitaaParser(LENIENT);
+  const one = "\n\n.-----.\n|  A  |\n'-----'";
+  let r = Grid2DEditor.resizeBoxSide(one, P.parse(one).boxes[0], 0, 1, 'top');
+  assert.deepEqual(P.parse(r.text).boxes.map((b) => [b.r1, b.r2]), [[1, 4]], 'the top wall moved up, the bottom stayed');
+  assert.deepEqual(r.text.split('\n'), ['', '.-----.', '|     |', '|  A  |', "'-----'"]);
+  // a rounded neighbour beside it
+  const two = "\n\n.-----.   .---.\n|  A  |   | B |\n'-----'   '---'";
+  const A = P.parse(two).boxes.find((b) => b.lines[0] === 'A');
+  r = Grid2DEditor.resizeBoxSide(two, A, 0, 1, 'top');
+  assert.deepEqual(P.parse(r.text).boxes.map((b) => [b.lines[0], b.r1, b.r2]), [['A', 1, 4], ['B', 2, 4]]);
+  // a rounded box right above: still there afterwards (moved up out of the way, or refused)
+  const stack = ".---.\n| B |\n'---'\n.-----.\n|  A  |\n'-----'";
+  const A2 = P.parse(stack).boxes.find((b) => b.lines[0] === 'A');
+  // (B is at the top edge, so the drawing below makes the room; the new row is A's top one)
+  r = Grid2DEditor.resizeBoxSide(stack, A2, 0, 1, 'top');
+  assert.deepEqual(r.text.split('\n'), ['.---.', '| B |', "'---'", '.-----.', '|     |', '|  A  |', "'-----'"]);
+  assert.deepEqual(P.parse(r.text).boxes.map((b) => b.lines[0]).sort(), ['A', 'B']);
+});

@@ -69,6 +69,8 @@
       this.showShadows = options.showShadows !== false;
       this.showGrid = options.showGrid || false;
       this.lightCanvas = options.lightCanvas !== false;
+      // dialect '0.9': the preview shows what ditaa 0.9 (the 2009 jar) draws (see apply09)
+      this.dialect = options.dialect === '0.9' ? '0.9' : null;
     }
 
     /** Returns the legend {key, val} on a legend line, or null. */
@@ -124,6 +126,7 @@
       const inlineBorderArrows = [];
 
       const boxes = this.detectBoxes(grid, numRows, numCols, cellRole, inlineBorderArrows, legends);
+      if (this.dialect === '0.9') this.apply09Boxes(grid, boxes, cellRole);
 
       // Border cells of diamond ({c}) boxes, so wires and arrowheads can end on the slanted edges.
       const diamondAt = Array.from({ length: numRows }, () => Array(numCols).fill(null));
@@ -140,7 +143,78 @@
         grid, numRows, numCols, cellRole, inlineBorderArrows, diamondAt
       );
 
-      return { grid, numRows, numCols, boxes, wires, arrows, junctions, freeTexts, legends, cellRole };
+      const ast = { grid, numRows, numCols, boxes, wires, arrows, junctions, freeTexts, legends, cellRole };
+      if (this.dialect === '0.9') ast.wires = this.apply09Wires(ast);
+      return ast;
+    }
+
+    /**
+     * ditaa 0.9's way with boxes:
+     *  - a color tag fills every box around it, in reading order, so a box gets the last tag
+     *    inside it (its children's too); a box with none is white;
+     *  - special shapes ({s} {d} {io} {c} {mo} {tr} {o}) only at the top level: inside another
+     *    box they are plain boxes;
+     *  - every corner a little rounded, and text left-aligned.
+     */
+    apply09Boxes(grid, boxes, cellRole) {
+      const inside = (b, r, c) => r > b.r1 && r < b.r2 && c > b.c1 && c < b.c2;
+      const COLOR = /\bc(?:BLU|GRE|YEL|RED|PNK|BLK)\b|\bc#[0-9a-fA-F]{6}\b|\bc[0-9A-F]{3}\b/g;
+      const tokens = [];
+      grid.forEach((row, r) => {
+        const line = row.join('');
+        for (const m of line.matchAll(COLOR)) {
+          const ro = (cellRole[r] && cellRole[r][m.index]) || 'empty';
+          if (ro === 'empty' || ro === 'box-interior') tokens.push({ r, c: m.index, tok: m[0] });
+        }
+      });
+      for (const b of boxes) {
+        const mine = tokens.filter((t) => inside(b, t.r, t.c));
+        const last = mine.length ? mine[mine.length - 1].tok : null;
+        b.colorKey = null;
+        b.customHex = null;
+        if (last && NAMED_COLOR_RE.test(last)) b.colorKey = last;
+        else if (last && last.startsWith('c#')) b.customHex = '#' + last.slice(2).toLowerCase();
+        else if (last) b.customHex = '#' + last.slice(1).split('').map((h) => h + h).join('').toLowerCase();
+        if (b.shape !== 'rect' && boxes.some((o) => o !== b && o.r1 <= b.r1 && o.r2 >= b.r2 && o.c1 <= b.c1 && o.c2 >= b.c2)) {
+          b.shape09 = b.shape; // (what the other ditaa versions draw)
+          b.shape = 'rect';
+        }
+        b.soft = true;
+        b.alignLeft = true;
+      }
+    }
+
+    /** ditaa 0.9 draws a line through a box wall as line, gap, wall, gap, line. */
+    apply09Wires(ast) {
+      const { grid, boxes, cellRole } = ast;
+      const role = (r, c) => (cellRole[r] && cellRole[r][c]) || 'empty';
+      const wire = (r, c) => role(r, c).startsWith('wire');
+      const cuts = [];
+      for (const b of boxes) {
+        for (let c = b.c1 + 1; c < b.c2; c++) {
+          for (const r of [b.r1, b.r2]) if (wire(r - 1, c) && wire(r + 1, c) && '|:+^vV'.includes(grid[r - 1][c]) && '|:+^vV'.includes((grid[r + 1] || [])[c])) cuts.push({ r, c, vertical: true });
+        }
+        for (let r = b.r1 + 1; r < b.r2; r++) {
+          for (const c of [b.c1, b.c2]) if (wire(r, c - 1) && wire(r, c + 1) && '-=+<>'.includes(grid[r][c - 1]) && '-=+<>'.includes(grid[r][c + 1])) cuts.push({ r, c, vertical: false });
+        }
+      }
+      let wires = ast.wires;
+      for (const cut of cuts) {
+        const px = (cut.c + 0.5) * this.cellW, py = (cut.r + 0.5) * this.cellH;
+        const g = cut.vertical ? this.cellH * 0.9 : this.cellW * 0.9;
+        const next = [];
+        for (const w of wires) {
+          if (cut.vertical && w.x1 === px && w.x2 === px && w.y1 <= py + g && w.y2 >= py - g) {
+            if (py - g - w.y1 > 0.5) next.push({ ...w, y2: py - g });
+            if (w.y2 - (py + g) > 0.5) next.push({ ...w, y1: py + g });
+          } else if (!cut.vertical && w.y1 === py && w.y2 === py && w.x1 <= px + g && w.x2 >= px - g) {
+            if (px - g - w.x1 > 0.5) next.push({ ...w, x2: px - g });
+            if (w.x2 - (px + g) > 0.5) next.push({ ...w, x1: px + g });
+          } else next.push(w);
+        }
+        wires = next;
+      }
+      return wires;
     }
 
     /**
@@ -306,9 +380,13 @@
       }
 
       const seenInline = new Set();
-      return rects.map((rect) =>
-        this.extractBoxMetadata(grid, rect, cellRole, inlineBorderArrows, seenInline, legends)
-      );
+      // Innermost first, so a container nested in another claims the tags written in it
+      // (the outer one would take them otherwise); the order returned stays the same
+      const meta = new Map();
+      for (const rect of rects.slice().sort((a, b) => area(a) - area(b))) {
+        meta.set(rect, this.extractBoxMetadata(grid, rect, cellRole, inlineBorderArrows, seenInline, legends));
+      }
+      return rects.map((rect) => meta.get(rect));
     }
 
     /**
@@ -772,7 +850,7 @@
         } else if (box.shape === 'ellipse') {
           svg += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" ry="${h / 2}" ${common}${filterAttr} />`;
         } else {
-          const rx = box.rounded ? 9 : 2;
+          const rx = box.rounded ? 9 : box.soft ? 5 : 2;
           svg += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" ry="${rx}" ${common}${filterAttr} />`;
         }
 
@@ -810,8 +888,9 @@
           }
           const lineSpacing = Math.round(fontSize * 1.25);
           const startY = cy - ((box.lines.length - 1) * lineSpacing) / 2 + fontSize * 0.35;
+          const [tx, anchor] = box.alignLeft && box.shape !== 'choice' ? [x + this.cellW, 'start'] : [cx, 'middle'];
           box.lines.forEach((line, idx) => {
-            svg += `<text x="${cx}" y="${startY + idx * lineSpacing}" text-anchor="middle" fill="${palette.text}" font-size="${+fontSize.toFixed(1)}" font-weight="600">${esc(line)}</text>`;
+            svg += `<text x="${tx}" y="${startY + idx * lineSpacing}" text-anchor="${anchor}" fill="${palette.text}" font-size="${+fontSize.toFixed(1)}" font-weight="600">${esc(line)}</text>`;
           });
         }
         svg += `</g>`;
@@ -2121,6 +2200,71 @@
       return res;
     }
 
+    /**
+     * Resizes a box on the side given: 'left' or 'top' move that wall (things beyond it move
+     * out of the way, or follow it in), anything else is resizeBox (right / bottom). It runs
+     * resizeBox on the text mirrored left-right (or top-bottom), then mirrors it back, so the
+     * rules are exactly the same on every side.
+     */
+    static resizeBoxSide(rawText, box, dw, dh, side) {
+      const horizontal = side === 'left' && dw !== 0 && dh === 0;
+      const vertical = side === 'top' && dh !== 0 && dw === 0;
+      if ((!horizontal && !vertical) || !box || box.shape === 'choice') return this.resizeBox(rawText, box, dw, dh);
+      const parser = new DitaaParser({ extensions: true });
+      let lines = rawText.replace(/\r\n?/g, '\n').split('\n');
+      // (never the other side instead: that would look like it worked)
+      const sideError = { error: `Can’t resize this box from the ${side}: move the caret near the ${side === 'left' ? 'right' : 'bottom'} wall instead` };
+      if (horizontal) {
+        const keep = lines.map((l) => DitaaParser.isLegendOrCommentLine(l));
+        const SW = { '<': '>', '>': '<', '/': '\\', '\\': '/', '(': ')', ')': '(', '[': ']', ']': '[', '{': '}', '}': '{' };
+        // (by UTF-16 unit, as cells are counted; mirroring twice gives the text back exactly)
+        const flip = (l, w) => l.padEnd(w).split('').reverse().map((ch) => SW[ch] || ch).join('');
+        const W = Math.max(0, ...lines.map((l, i) => (keep[i] ? 0 : l.length)));
+        const flipped = lines.map((l, i) => (keep[i] ? '' : flip(l, W)));
+        const fbox = parser.parse(flipped.join('\n')).boxes.find((b) => b.r1 === box.r1 && b.r2 === box.r2 && b.c1 === W - 1 - box.c2 && b.c2 === W - 1 - box.c1);
+        if (!fbox) return sideError;
+        const res = this.resizeBox(flipped.join('\n'), fbox, dw, dh);
+        if (!res || res.error) return res;
+        const out = res.text.split('\n');
+        if (out.length !== lines.length) return sideError;
+        const W2 = Math.max(W, ...out.map((l, i) => (keep[i] ? 0 : l.length)));
+        let back = out.map((l, i) => (keep[i] ? null : flip(l, W2)));
+        // the diagram had to move right to make room at the left edge: take back any of
+        // that the left margin can give
+        const lead = Math.min(W2 - W, ...back.filter((l) => l !== null && l.trim()).map((l) => l.length - l.trimStart().length));
+        back = back.map((l, i) => (l === null ? lines[i] : l.slice(lead).replace(/\s+$/, '')));
+        // the caret goes just inside the moved wall, so the next resize moves it again
+        const moved = parser.parse(res.text).boxes.find((b) => b.r1 === fbox.r1 && b.r2 === fbox.r2 && b.c1 === fbox.c1);
+        const c1 = moved ? W2 - 1 - moved.c2 - lead : Math.max(0, W2 - 1 - res.cursorC - lead);
+        return { text: back.join('\n'), cursorR: Math.floor((box.r1 + box.r2) / 2), cursorC: c1 + 1 };
+      }
+      // top: mirror the rows (a trailing legend stays where it is)
+      let tail = lines.length;
+      while (tail > 0 && (DitaaParser.isLegendOrCommentLine(lines[tail - 1]) || !lines[tail - 1].trim())) tail--;
+      const legend = lines.slice(tail);
+      lines = lines.slice(0, tail);
+      if (lines.some((l) => DitaaParser.isLegendOrCommentLine(l))) return { error: 'Can’t resize from the top with # lines between the drawing’s lines: move the caret near the bottom wall instead' };
+      // ('.' tops and "'" bottoms are rounded corners too: they trade places like / and \)
+      const SV = { '^': 'v', 'v': '^', '/': '\\', '\\': '/', '.': "'", "'": '.' };
+      const flipRows = (ls) => ls.slice().reverse().map((l) => l.split('').map((ch) => SV[ch] || ch).join(''));
+      const R = lines.length;
+      const flipped = flipRows(lines);
+      const fbox = parser.parse(flipped.join('\n')).boxes.find((b) => b.c1 === box.c1 && b.c2 === box.c2 && b.r1 === R - 1 - box.r2 && b.r2 === R - 1 - box.r1);
+      if (!fbox) return sideError;
+      const res = this.resizeBox(flipped.join('\n'), fbox, dw, dh);
+      if (!res || res.error) return res;
+      let out = res.text.split('\n');
+      while (out.length < R) out.push('');
+      const R2 = out.length;
+      let back = flipRows(out);
+      let lead = 0;
+      while (lead < R2 - R && !back[lead].trim()) lead++;
+      back = back.slice(lead).map((l) => l.replace(/\s+$/, ''));
+      const moved = parser.parse(res.text).boxes.find((b) => b.c1 === fbox.c1 && b.c2 === fbox.c2 && b.r1 === fbox.r1);
+      const r1 = moved ? R2 - 1 - moved.r2 - lead : Math.max(0, R2 - 1 - res.cursorR - lead);
+      return { text: back.concat(legend).join('\n'), cursorR: r1 + 1, cursorC: Math.floor((box.c1 + box.c2) / 2) };
+    }
+
     /** The smallest box that strictly encloses `box` (its container), or null. */
     static enclosingBox(boxes, box) {
       const inside = (p) => p.r1 < box.r1 && p.r2 > box.r2 && p.c1 < box.c1 && p.c2 > box.c2;
@@ -2934,13 +3078,28 @@
       return checked;
     }
 
-    /** A shape with its top-left corner at (r, c), only if that space is empty. */
-    static insertShapeAt(rawText, r, c, kind) {
+    /**
+     * A shape with its top-left corner at (r, c), only if that space is empty (for ditaa 0.9,
+     * opts.dialect '0.9', with a blank row / column between it and any box wall too).
+     */
+    static insertShapeAt(rawText, r, c, kind, opts = {}) {
       const tpl = this.shapeTemplate(kind);
       const state = this.toGridState(rawText, r + tpl.lines.length, c + tpl.lines[0].length);
       for (let i = 0; i < tpl.lines.length; i++) {
         for (let j = 0; j < tpl.lines[0].length; j++) {
           if ((state.grid[r + i][c + j] || ' ') !== ' ') return { error: 'Not enough empty space here for that shape' };
+        }
+      }
+      if (opts.dialect === '0.9') {
+        const ast = new DitaaParser({ extensions: true }).parse(rawText);
+        const wall = (y, x) => ((ast.cellRole[y] && ast.cellRole[y][x]) || '') === 'box-border';
+        const h = tpl.lines.length, w = tpl.lines[0].length;
+        for (let y = r - 1; y <= r + h; y++) {
+          for (let x = c - 1; x <= c + w; x++) {
+            if ((y === r - 1 || y === r + h || x === c - 1 || x === c + w) && wall(y, x)) {
+              return { error: 'ditaa 0.9 needs a blank row or column between boxes: click a cell further from that wall' };
+            }
+          }
         }
       }
       tpl.lines.forEach((line, i) => [...line].forEach((ch, j) => { state.grid[r + i][c + j] = ch; }));
@@ -3490,6 +3649,233 @@
       return { text: out.join('\n'), cursorR: Math.min(r, out.length - 1), cursorC: c, count };
     }
 
+    /**
+     * The line (connection) through cell (r, c), end to end: { cells: [{ r, c, ch, cross,
+     * wall }], ends: [end0, end1] } where an end is { kind: 'wall', r, c, box } (the wall
+     * cell it meets), { kind: 'free' } or { kind: 'join' } (it runs into another line at a
+     * T). Crossings (another line, or a container's wall) are part of it. Null when (r, c)
+     * isn't on a line, or is where lines meet.
+     */
+    static traceLine(rawText, r, c) {
+      const ast = new DitaaParser({ extensions: true }).parse(rawText);
+      const lines = this.textLines(rawText);
+      const get = (y, x) => (y < 0 || x < 0 ? ' ' : (lines[y] || '')[x] || ' ');
+      const role = (y, x) => (y < 0 || x < 0 ? 'empty' : (ast.cellRole[y] && ast.cellRole[y][x]) || 'empty');
+      const isWire = (y, x) => role(y, x).startsWith('wire');
+      if (!isWire(r, c)) return null;
+      const DIRS = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+      const horiz = (d) => d === 1 || d === 3;
+      const H = "-=<>+*.'", V = "|:^vV+*.'", JOINS = "+*.'";
+      const fits = (ch, d) => ch !== ' ' && (horiz(d) ? H : V).includes(ch);
+      const boxAt = (y, x) => ast.boxes.find((b) => ((y === b.r1 || y === b.r2) && x >= b.c1 && x <= b.c2) || ((x === b.c1 || x === b.c2) && y >= b.r1 && y <= b.r2));
+      const isCorner = (y, x) => ast.boxes.some((b) => (y === b.r1 || y === b.r2) && (x === b.c1 || x === b.c2));
+      const dirsOf = (y, x) => {
+        const ch = get(y, x);
+        if ('-=<>'.includes(ch)) return [1, 3];
+        if ('|:^vV'.includes(ch)) return [0, 2];
+        return [0, 1, 2, 3].filter((d) => {
+          const ny = y + DIRS[d][0], nx = x + DIRS[d][1];
+          return (fits(get(ny, nx), d) && isWire(ny, nx)) || role(ny, nx) === 'box-border';
+        });
+      };
+      const walk = (y, x, d) => {
+        const cells = [];
+        for (let guard = 0; guard < 100000; guard++) {
+          const ny = y + DIRS[d][0], nx = x + DIRS[d][1];
+          const ch = get(ny, nx);
+          if (role(ny, nx) === 'box-border') {
+            if (isCorner(ny, nx) || !'-=|:+'.includes(ch)) return { cells, end: { kind: 'blocked' } };
+            const by = ny + DIRS[d][0], bx = nx + DIRS[d][1];
+            const box = boxAt(ny, nx);
+            // through a container's wall: the line goes on inside (or out)
+            if (box && box.isContainer && fits(get(by, bx), d) && isWire(by, bx)) {
+              cells.push({ r: ny, c: nx, ch, wall: true });
+              y = ny; x = nx;
+              continue;
+            }
+            return { cells, end: { kind: 'wall', r: ny, c: nx, box, ch } };
+          }
+          if (!fits(ch, d) || !isWire(ny, nx)) return { cells, end: { kind: 'free' } };
+          if (JOINS.includes(ch)) {
+            const ds = dirsOf(ny, nx);
+            const back = (d + 2) % 4;
+            const others = ds.filter((k) => k !== back);
+            if (ds.length >= 4) { cells.push({ r: ny, c: nx, ch, cross: true }); y = ny; x = nx; continue; }
+            if (ds.length === 3) return { cells, end: { kind: 'join' } };
+            cells.push({ r: ny, c: nx, ch });
+            if (others.length === 1) { y = ny; x = nx; d = others[0]; continue; }
+            return { cells, end: { kind: 'free' } };
+          }
+          cells.push({ r: ny, c: nx, ch });
+          y = ny; x = nx;
+        }
+        return { cells, end: { kind: 'blocked' } };
+      };
+      const ch0 = get(r, c);
+      const ds = dirsOf(r, c);
+      if (JOINS.includes(ch0) && ds.length !== 2) return null;
+      const [d0, d1] = ds.length === 2 ? ds : [ds[0], (ds[0] + 2) % 4];
+      const a = walk(r, c, d0), b = walk(r, c, d1);
+      const cells = [...a.cells.reverse(), { r, c, ch: ch0 }, ...b.cells];
+      // (a line that closes on itself isn't a connection)
+      if (new Set(cells.map((p) => `${p.r},${p.c}`)).size !== cells.length) return null;
+      return { cells, ends: [a.end, b.end] };
+    }
+
+    /**
+     * Moves part of a line one step (dr, dc), keeping it connected: the straight run (segment)
+     * through (r, c) moves sideways, the runs on either side of it grow or shrink to follow,
+     * and an end on a box wall slides along that wall. Asked to move a run along its own
+     * length, the run beside it on that side moves instead (so a left-right run's left
+     * neighbour moves left). A straight line between two boxes moves with both its ends.
+     * The line keeps its style (dashed, arrowheads, '+' connection points).
+     * Returns { text, cursorR, cursorC } or { error }.
+     */
+    static moveLine(rawText, r, c, dr, dc) {
+      const t = this.traceLine(rawText, r, c);
+      if (!t) return { error: 'Put the caret on a line (not where lines meet) to move it' };
+      if (t.ends.some((e) => e.kind === 'join')) return { error: 'This line joins another line: move or delete that one first' };
+      if (t.ends.some((e) => e.kind === 'blocked')) return { error: 'This line ends on a box corner: it can’t be moved' };
+      const P = t.cells;
+      const n = P.length;
+      const DIRS = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+      const dirOf = (p, q) => DIRS.findIndex(([y, x]) => y === Math.sign(q.r - p.r) && x === Math.sign(q.c - p.c));
+      const horiz = (d) => d === 1 || d === 3;
+      // vertices: the ends and every bend
+      const V = [0];
+      for (let i = 1; i < n - 1; i++) if (dirOf(P[i - 1], P[i]) !== dirOf(P[i], P[i + 1])) V.push(i);
+      if (n > 1) V.push(n - 1);
+      const pt = (i) => ({ r: P[i].r, c: P[i].c });
+      let verts = V.map(pt);
+      const [e0, e1] = t.ends;
+      // orientation of segment k (a one-cell line: from its walls or its character)
+      const segH = (k) => {
+        if (verts.length > 1) return verts[k].r === verts[k + 1].r;
+        if (e0.kind === 'wall') return e0.r === P[0].r;
+        return '-=<>'.includes(P[0].ch);
+      };
+      const segs = Math.max(1, verts.length - 1);
+      const onSeg = (k) => {
+        const a = verts[k], b = verts[Math.min(k + 1, verts.length - 1)];
+        return r >= Math.min(a.r, b.r) && r <= Math.max(a.r, b.r) && c >= Math.min(a.c, b.c) && c <= Math.max(a.c, b.c);
+      };
+      const moveH = dc !== 0;
+      let cand = [...Array(segs).keys()].filter(onSeg);
+      // at a bend: the run that can move this way
+      let k = cand.find((j) => segH(j) !== moveH);
+      if (k === undefined) {
+        // along the run: its neighbour on that side moves instead
+        const j = cand[0];
+        if (segs > 1) {
+          const a = verts[j], b = verts[j + 1];
+          const towardB = moveH ? Math.sign(b.c - a.c) === dc : Math.sign(b.r - a.r) === dr;
+          const nb = towardB ? j + 1 : j - 1;
+          if (nb >= 0 && nb < segs) k = nb;
+        }
+        if (k === undefined) {
+          return { error: `This part of the line runs ${segH(j) ? 'left-right: move it up or down' : 'up-down: move it left or right'}` };
+        }
+      }
+      // shift the run's two vertices (one for a one-cell line)
+      const nv = verts.map((v) => ({ ...v }));
+      for (const i of new Set([k, Math.min(k + 1, nv.length - 1)])) { nv[i].r += dr; nv[i].c += dc; }
+      // ends on a wall slide along it
+      const ports = [e0, e1].map((e) => (e.kind === 'wall' ? { r: e.r, c: e.c } : null));
+      if (k === 0 && ports[0]) ports[0] = { r: ports[0].r + dr, c: ports[0].c + dc };
+      if (k === segs - 1 && ports[1]) ports[1] = { r: ports[1].r + dr, c: ports[1].c + dc };
+      for (const [i, e] of [[0, e0], [1, e1]]) {
+        if (!ports[i] || (ports[i].r === e.r && ports[i].c === e.c)) continue;
+        const b = e.box, p = ports[i];
+        const onWall = ((p.r === b.r1 || p.r === b.r2) && p.c > b.c1 && p.c < b.c2) || ((p.c === b.c1 || p.c === b.c2) && p.r > b.r1 && p.r < b.r2);
+        if (!onWall) return { error: 'The line can’t move further: its end would leave the box’s wall' };
+      }
+      // cells of the new route; runs that shrank to nothing go, and the route must not fold back
+      let pts = nv.filter((v, i) => i === 0 || v.r !== nv[i - 1].r || v.c !== nv[i - 1].c);
+      const cells = [];
+      for (let i = 0; i < pts.length; i++) {
+        if (i === 0) { cells.push({ ...pts[0] }); continue; }
+        const a = pts[i - 1], b = pts[i];
+        if (a.r !== b.r && a.c !== b.c) return { error: 'The line can’t move that way' };
+        const sr = Math.sign(b.r - a.r), sc = Math.sign(b.c - a.c);
+        for (let y = a.r + sr, x = a.c + sc; ; y += sr, x += sc) { cells.push({ r: y, c: x }); if (y === b.r && x === b.c) break; }
+      }
+      if (new Set(cells.map((p) => `${p.r},${p.c}`)).size !== cells.length) return { error: 'The line can’t move further: it would run back over itself' };
+      // (checked before anything changes: a cell off the top or left edge doesn't exist)
+      if (cells.some((p) => p.r < 0 || p.c < 0)) return { error: 'The line can’t move past the edge of the drawing' };
+      // each end still leaves its wall straight out
+      const m = cells.length;
+      const out0 = ports[0] && (m > 1 ? dirOf(ports[0], cells[0]) === dirOf(cells[0], cells[1]) : true);
+      const out1 = ports[1] && (m > 1 ? dirOf(cells[m - 2], cells[m - 1]) === dirOf(cells[m - 1], ports[1]) : true);
+      if ((ports[0] && !out0) || (ports[1] && !out1)) return { error: 'The line can’t move further: it would bend right at the wall' };
+      if (ports[0] && ports[1] && m === 1 && (ports[0].r !== ports[1].r && ports[0].c !== ports[1].c)) return { error: 'The line can’t move that way' };
+
+      // take the old line out (crossings give the other line back its cell)
+      const state = this.toGridState(rawText, Math.max(...cells.map((p) => p.r)) + 2, Math.max(...cells.map((p) => p.c)) + 2);
+      const g = state.grid;
+      const at = (y, x) => (y < 0 || x < 0 || !g[y] ? ' ' : g[y][x] || ' ');
+      const wallOrLine = (y, x, vertical) => {
+        const [p, q] = vertical ? [at(y - 1, x), at(y + 1, x)] : [at(y, x - 1), at(y, x + 1)];
+        return vertical ? (p === ':' || q === ':' ? ':' : '|') : (p === '=' || q === '=' ? '=' : '-');
+      };
+      const dashed = P.some((p) => !p.cross && !p.wall && '=:'.includes(p.ch));
+      const HEADS = '<>^vV';
+      const headAt = [HEADS.includes(P[0].ch), HEADS.includes(P[n - 1].ch)];
+      P.forEach((p, i) => {
+        // a crossing / wall crossing: our line ran the other way through it
+        const ours = n > 1 ? horiz(dirOf(P[i === 0 ? 0 : i - 1], P[i === 0 ? 1 : i])) : segH(0);
+        g[p.r][p.c] = p.cross || p.wall ? wallOrLine(p.r, p.c, ours) : ' ';
+      });
+      const portCh = [e0, e1].map((e) => (e.kind === 'wall' ? e.ch : null));
+      [e0, e1].forEach((e, i) => {
+        if (e.kind !== 'wall' || e.ch !== '+' || !ports[i] || (ports[i].r === e.r && ports[i].c === e.c)) return;
+        // a '+' point nothing else uses becomes plain wall again
+        const vertical = e.c === e.box.c1 || e.c === e.box.c2;
+        const other = vertical ? [at(e.r, e.c - 1), at(e.r, e.c + 1)] : [at(e.r - 1, e.c), at(e.r + 1, e.c)];
+        if (other.every((ch) => ch === ' ')) g[e.r][e.c] = wallOrLine(e.r, e.c, vertical);
+      });
+      // draw the new route
+      const ast = new DitaaParser({ extensions: true }).parse(this.fromGridState(state));
+      const role = (y, x) => (ast.cellRole[y] && ast.cellRole[y][x]) || 'empty';
+      const isPort = (y, x) => ports.some((p) => p && p.r === y && p.c === x);
+      const touchesWall = (y, x) => DIRS.some(([a, b]) => role(y + a, x + b) === 'box-border' && !isPort(y + a, x + b));
+      const HEAD = ['^', '>', 'v', '<'];
+      const draw = [];
+      for (let i = 0; i < m; i++) {
+        const p = cells[i];
+        const inD = i > 0 ? dirOf(cells[i - 1], p) : ports[0] ? dirOf(ports[0], p) : m > 1 ? dirOf(p, cells[1]) : segH(0) ? 1 : 0;
+        const outD = i < m - 1 ? dirOf(p, cells[i + 1]) : ports[1] ? dirOf(p, ports[1]) : inD;
+        const ch = at(p.r, p.c), ro = role(p.r, p.c);
+        const bend = inD !== outD;
+        let out;
+        if (ch === ' ') out = bend ? '+' : this.lineChar(horiz(inD), dashed, i);
+        else if (!bend && ro === 'wire-h' && '-='.includes(ch) && !horiz(inD)) out = '+';
+        else if (!bend && ro === 'wire-v' && '|:'.includes(ch) && horiz(inD)) out = '+';
+        else if (!bend && ro === 'box-border' && '-=|:'.includes(ch) && (('-='.includes(ch)) !== horiz(inD))) {
+          const b = ast.boxes.find((x) => this.portDirections([x], p.r, p.c).length);
+          if (!b || !b.isContainer) return { error: 'The line can’t move there: a box is in the way' };
+          out = '+';
+        } else return { error: `The line can’t move there: “${ch}” is in the way` };
+        if ((bend || out === '+') && touchesWall(p.r, p.c) && ro !== 'box-border') return { error: 'The line can’t move there: a bend or crossing would touch a box' };
+        draw.push([p.r, p.c, out, inD, outD]);
+      }
+      for (const [y, x, ch] of draw) g[y][x] = ch;
+      // arrowheads stay on their ends, with a straight shaft
+      if (headAt[0] && m > 0) {
+        if (m > 1 && draw[1][2] === '+') return { error: 'The line can’t move further: no room for the arrowhead’s shaft' };
+        g[cells[0].r][cells[0].c] = HEAD[(draw[0][3] + 2) % 4];
+      }
+      if (headAt[1] && m > 0) {
+        if (m > 1 && draw[m - 2][2] === '+') return { error: 'The line can’t move further: no room for the arrowhead’s shaft' };
+        g[cells[m - 1].r][cells[m - 1].c] = HEAD[draw[m - 1][4]];
+      }
+      ports.forEach((p, i) => { if (p && portCh[i] === '+') g[p.r][p.c] = '+'; });
+      this.normalizeWidth(state);
+      // the caret moves with the run it was on
+      const moved = onSeg(k) ? { r: r + dr, c: c + dc } : (() => { const a = nv[k], b = nv[Math.min(k + 1, nv.length - 1)]; return { r: Math.round((a.r + b.r) / 2), c: Math.round((a.c + b.c) / 2) }; })();
+      const res = { text: this.fromGridState(state), cursorR: moved.r, cursorC: moved.c, line: cells };
+      return this.guardOtherBoxes(rawText, res, 'move the line');
+    }
+
     /** Blanks the rectangle (overwrite mode cut / delete): nothing else moves. */
     static clearBlock(rawText, b) {
       const blank = Array(b.r2 - b.r1 + 1).fill(' '.repeat(b.c2 - b.c1 + 1)).join('\n');
@@ -3553,6 +3939,58 @@
      * that cell, the next nearest cells on the same wall are tried. Returns the
      * connectPorts result for the first one that works, or the first error.
      */
+    /**
+     * A straight line instead of one with a bend when the click is up to `reach` cells off
+     * it: the end slides along its wall onto the start's row (or column); else the start, a
+     * connection point of its own, slides onto the end's. Null when neither gives one.
+     */
+    static straightSnap(rawText, a, cells, r, c, opts, reach = 2) {
+      const g = this.toGridState(rawText).grid;
+      const at = (rr, cc) => (g[rr] && g[rr][cc]) || ' ';
+      const ast = new DitaaParser({ extensions: true }).parse(rawText);
+      const aDirs = this.portDirections(ast.boxes, a.r, a.c).map((x) => x.d);
+      if (!aDirs.length && at(a.r, a.c) !== ' ') return null; // (a line end: no snapping)
+      const DIRS = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+      // cells strictly between p and q on one row / column, all empty
+      const clear = (p, q) => {
+        if (p.r !== q.r && p.c !== q.c) return false;
+        const dr = Math.sign(q.r - p.r), dc = Math.sign(q.c - p.c);
+        const n = Math.abs(q.r - p.r) + Math.abs(q.c - p.c);
+        if (n < 2) return false;
+        for (let k = 1; k < n; k++) if (at(p.r + dr * k, p.c + dc * k) !== ' ') return false;
+        // leaving a wall: outward (or inward) along the line
+        if (aDirs.length && !aDirs.some((d) => DIRS[d][0] === dr && DIRS[d][1] === dc)) return false;
+        return true;
+      };
+      const near = (cell) => Math.abs(cell.r - r) + Math.abs(cell.c - c) <= reach;
+      // 1. the end slides onto the start's row / column
+      for (const cell of cells) {
+        if (!near(cell) || !clear(a, cell) || !'-=|:+'.includes(at(cell.r, cell.c))) continue;
+        const res = this.connectPorts(rawText, a, cell, opts);
+        if (!res.error) return res;
+      }
+      // 2. the start (a connection point of its own on a wall) slides to the end's row / column
+      const end = cells[0];
+      if (!aDirs.length || !end || at(a.r, a.c) !== '+') return null;
+      const box = ast.boxes.find((b) => this.portDirections([b], a.r, a.c).length);
+      if (!box) return null;
+      const vertical = a.c === box.c1 || a.c === box.c2;
+      const s = vertical ? { r: end.r, c: a.c } : { r: a.r, c: end.c };
+      const span = vertical ? s.r > box.r1 && s.r < box.r2 : s.c > box.c1 && s.c < box.c2;
+      if (!span || Math.abs(s.r - a.r) + Math.abs(s.c - a.c) > reach || (s.r === a.r && s.c === a.c)) return null;
+      // only a point nothing else is attached to moves
+      const beside = vertical ? [at(a.r, a.c - 1), at(a.r, a.c + 1)] : [at(a.r - 1, a.c), at(a.r + 1, a.c)];
+      if (beside.some((ch) => ch !== ' ')) return null;
+      if (!'-=|:'.includes(at(s.r, s.c)) || !clear(s, end)) return null;
+      const state = this.toGridState(rawText);
+      const along = vertical ? [at(a.r - 1, a.c), at(a.r + 1, a.c)] : [at(a.r, a.c - 1), at(a.r, a.c + 1)];
+      state.grid[a.r][a.c] = vertical ? (along.includes(':') ? ':' : '|') : (along.includes('=') ? '=' : '-');
+      state.grid[s.r][s.c] = '+';
+      const moved = this.fromGridState(state);
+      const res = this.connectPorts(moved, s, end, opts);
+      return res.error ? null : res;
+    }
+
     static connectToWall(rawText, a, hit, r, c, opts = {}) {
       const b = hit.box;
       const cells = [];
@@ -3564,6 +4002,10 @@
         }
       }
       cells.sort((p, q) => (Math.abs(p.r - r) + Math.abs(p.c - c)) - (Math.abs(q.r - r) + Math.abs(q.c - c)));
+      // A click a row or two off a straight line (a trackpad isn't that exact) still gets
+      // the straight line, without a needless bend
+      const straight = this.straightSnap(rawText, a, cells, r, c, opts);
+      if (straight) return straight;
       let firstError = null;
       for (const cell of cells.slice(0, 16)) {
         const res = this.connectPorts(rawText, a, cell, opts);
@@ -3703,7 +4145,9 @@
             const hWall = r === bx.r1 || r === bx.r2;
             if (corner || hWall === horiz(d)) return null; // only straight across a wall
           }
-          return { cost: 20, cross: true }; // (ditaa 0.9 draws a gap either side of the wall)
+          // (ditaa 0.9 draws a gap either side of the wall, and a nested box connects only
+          // to its siblings there: avoid it more)
+          return { cost: opts.dialect === '0.9' ? 60 : 20, cross: true };
         }
         // Crossing another line: the '+' joins all four ways, so never right next to a wall
         // (it would look attached to that box)
@@ -3868,6 +4312,20 @@
         else if (i === 0 && startHead && cells.length > 1) ch = HEAD[(cells[1].d + 2) % 4]; // pointing back at the start
         g[cell.r][cell.c] = ch;
       });
+      // ditaa 0.9: a crossing of a container's wall is written detached (line, gap, wall,
+      // gap, line), the way 0.9 draws it, when there's a straight run either side
+      if (opts.dialect === '0.9') {
+        const lineCh = (ch) => '-=|:'.includes(ch) && ch !== ' ';
+        cells.forEach((cell, i) => {
+          if (role(cell.r, cell.c) !== 'box-border' || i < 2 || i > cells.length - 3) return;
+          const run = [i - 2, i - 1, i + 1, i + 2];
+          if (!run.every((j) => cells[j].d === cell.d && lineCh(g[cells[j].r][cells[j].c]))) return;
+          g[cells[i - 1].r][cells[i - 1].c] = ' ';
+          g[cells[i + 1].r][cells[i + 1].c] = ' ';
+          const [p1, p2] = horiz(cell.d) ? [g[cell.r - 1][cell.c], g[cell.r + 1][cell.c]] : [g[cell.r][cell.c - 1], g[cell.r][cell.c + 1]];
+          g[cell.r][cell.c] = horiz(cell.d) ? (p1 === ':' || p2 === ':' ? ':' : '|') : (p1 === '=' || p2 === '=' ? '=' : '-');
+        });
+      }
       if (kindA === 'wire') g[a.r][a.c] = join(a, cells[0].d);
       if (kindB === 'wire') g[b.r][b.c] = join(b, intoB);
       this.normalizeWidth(state);
