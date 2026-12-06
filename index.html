@@ -221,7 +221,7 @@
 
       <!-- One-line footer: syntax reference on hover, and status messages -->
       <div class="px-3 py-1 bg-slate-900 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between gap-2 whitespace-nowrap overflow-hidden">
-        <span class="font-mono text-slate-500 hover:text-slate-200 cursor-help" title="Shapes: {c} diamond, {s} cylinder, {d} document, {io} I/O, {mo} trapezoid, {o} pill, {*} dashed&#10;Colors: cBLU cGRE cYEL cRED cPNK cBLK, c#RRGGBB, cRGB&#10;Wires: - solid, = dashed, : dashed vertical, * junction, &lt; &gt; ^ v arrowheads&#10;Legend macros: a box labelled [D] expands to the line # [D] = Its Name">Syntax ⓘ</span>
+        <span class="font-mono text-slate-500 hover:text-slate-200 cursor-help" title="Shapes: {c} diamond, {s} cylinder, {d} document, {io} I/O, {mo} manual op, {tr} trapezoid, {o} pill, {*} dashed&#10;Colors: cBLU cGRE cYEL cRED cPNK cBLK, c#RRGGBB, cRGB&#10;Wires: - solid, = dashed, : dashed vertical, * junction, &lt; &gt; ^ v arrowheads&#10;Legend macros: a box labelled [D] expands to the line # [D] = Its Name">Syntax ⓘ</span>
         <span id="toast-indicator" class="text-emerald-400 font-medium opacity-0 transition-opacity duration-300 truncate" aria-live="polite"></span>
       </div>
     </section>
@@ -238,7 +238,13 @@
           </h2>
           <p class="text-xs text-slate-400 mt-0.5">Heals <code class="text-emerald-300">+---^---+</code> inline border arrows into closed <code class="text-amber-300">+-------+</code> walls, moving each arrowhead onto the adjacent wire cell (inserting a spacer row only when needed) so the Java <code class="font-mono">ditaa</code> renderer gets fully closed boxes.</p>
         </div>
-        <button id="btn-close-modal" class="text-slate-400 hover:text-white p-1 rounded-lg">✕</button>
+        <div class="flex items-center gap-2 shrink-0">
+          <div class="flex rounded-md border border-slate-700 overflow-hidden text-xs font-mono" role="group" aria-label="ditaa version">
+            <button id="btn-target-010" data-target="0.10" class="export-target px-2 py-1 text-slate-300" title="ditaa 0.10 / 0.11 (the same rules as 0.9 for lines and arrows)">ditaa 0.10</button>
+            <button id="btn-target-09" data-target="0.9" class="export-target px-2 py-1 text-slate-300 border-l border-slate-700" title="ditaa 0.9 (2009 DITAA.JAR): color tags placed so the later-tag-wins rule gives each box its color, plus notes on what 0.9 draws differently">ditaa 0.9</button>
+          </div>
+          <button id="btn-close-modal" class="text-slate-400 hover:text-white p-1 rounded-lg">✕</button>
+        </div>
       </div>
       <div class="p-4 flex-1 overflow-auto bg-slate-950">
         <pre id="legacy-ascii-output" class="font-mono text-xs text-emerald-300 leading-snug select-all overflow-x-auto p-3 rounded-lg bg-slate-900 border border-slate-800"></pre>

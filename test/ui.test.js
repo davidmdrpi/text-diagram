@@ -260,7 +260,11 @@ test('connection: right-click start, then click or right-click a wall to connect
     assert.equal(await page.textContent('#conn-status'), '');
     // 3. toggles: dashed, no arrow; A -> C via the right-click menu
     await page.click('#toggle-conn-dashed');
+    await page.click('#toggle-conn-arrow'); // arrow → arrows at both ends → no arrow
+    assert.equal(await page.textContent('#toggle-conn-arrow'), '◂─▸');
+    assert.equal(await page.getAttribute('#toggle-conn-arrow', 'aria-pressed'), 'mixed');
     await page.click('#toggle-conn-arrow');
+    assert.equal(await page.textContent('#toggle-conn-arrow'), '──');
     assert.equal(await page.getAttribute('#toggle-conn-dashed', 'aria-pressed'), 'true');
     await rc(2, 3);
     await page.locator('#ctx-menu button', { hasText: 'Start connection here' }).click();
@@ -302,6 +306,21 @@ test('connection: right-click start, then click or right-click a wall to connect
     await page.locator('#ctx-menu button', { hasText: 'Start connection here' }).click();
     await page.keyboard.press('Escape');
     assert.equal(await page.textContent('#conn-status'), '');
+    // 6. the third state: an arrowhead at each end
+    await page.evaluate(() => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = ['+-------+          +-------+', '| A     |          | B     |', '+-------+          +-------+'].join('\n');
+      ed.dispatchEvent(new Event('input'));
+    });
+    await page.click('#toggle-conn-dashed'); // solid again
+    await page.click('#toggle-conn-arrow'); // (none →) arrow
+    await page.click('#toggle-conn-arrow'); // both
+    await rc(1, 8);
+    await page.locator('#ctx-menu button', { hasText: 'Start connection here' }).click();
+    await rc(1, 19);
+    assert.deepEqual(await menuItems(), ['→ Connect to here (solid, arrows both ends)', '✕ Cancel connection']);
+    await page.locator('#ctx-menu button', { hasText: 'Connect to here' }).click();
+    assert.equal((await text()).split('\n')[1], '| A     +<-------->+ B     |');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
@@ -1026,6 +1045,108 @@ test('Extensions are off by default; the inline-arrow example and the +^+ button
     await page.mouse.click(p.x, p.y); // in App Service
     await page.click('#stamp-inline-up');
     assert.equal(await page.isChecked('#toggle-extensions'), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('paste and typing in blank space land where you clicked (spaces are added up to there)', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    await page.evaluate(() => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = '+---+\n| A |\n+---+';
+      ed.dispatchEvent(new Event('input'));
+    });
+    const text = () => page.inputValue('#ascii-editor').then((v) => v.split('\n'));
+    // make room with Enter, then click far right on the new blank lines and paste a box
+    const end = await cellXY(page, 2, 5);
+    await page.mouse.click(end.x, end.y);
+    await page.keyboard.press('End');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Enter');
+    const far = await cellXY(page, 4, 30);
+    await page.mouse.click(far.x, far.y);
+    assert.equal(await page.locator('.virtual-caret').count(), 1, 'a caret shows where the click was');
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', '+---+\n| B |\n+---+');
+      document.getElementById('ascii-editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    const b = (await boxes(page)).find((x) => x.name === 'B');
+    assert.deepEqual([b.r1, b.c1], [4, 30], 'the box is where the click was, not at the left edge');
+    // typing past the end of a line goes there too
+    const t = await cellXY(page, 1, 12);
+    await page.mouse.click(t.x, t.y);
+    await page.keyboard.type('note');
+    assert.equal((await text())[1], '| A |       note');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a large diagram stays where it is on paste, typing, undo and connect (no jump to the middle)', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    await page.evaluate(() => {
+      const ed = document.getElementById('ascii-editor');
+      const rows = [];
+      for (let i = 0; i < 40; i++) rows.push(`+-------+                    +-------+  ${'.'.repeat(120)}`, `| A${String(i).padEnd(4)} |                    | B${String(i).padEnd(4)} |`, '+-------+                    +-------+', '');
+      ed.value = rows.join('\n');
+      ed.dispatchEvent(new Event('input'));
+      ed.scrollTop = 1400;
+    });
+    const view = () => page.evaluate(() => { const ed = document.getElementById('ascii-editor'); return { top: ed.scrollTop, left: ed.scrollLeft }; });
+    const before = await view();
+    const lineH = await page.evaluate(() => parseFloat(getComputedStyle(document.getElementById('ascii-editor')).lineHeight));
+    const row = Math.round(before.top / lineH) + 8; // a row in the middle of what's shown
+    const r = row - (row % 4) + 3; // a blank row
+    const p = await cellXY(page, r, 12);
+    await page.mouse.click(p.x, p.y);
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', 'xyz');
+      document.getElementById('ascii-editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    { const ls = (await page.inputValue("#ascii-editor")).split("\n"); assert.ok(ls[r].startsWith(" ".repeat(12) + "xyz"), JSON.stringify([r, ls.findIndex((l) => l.includes("xyz")), ls.find((l) => l.includes("xyz")), await view()])); }
+    assert.deepEqual(await view(), before, 'paste keeps the view');
+    await page.keyboard.type('!');
+    assert.deepEqual(await view(), before, 'typing keeps the view');
+    await page.keyboard.press('Control+Z');
+    assert.deepEqual(await view(), before, 'undo keeps the view');
+    // connect A -> B on a row in view
+    const k = r + 2; // the label row of the next pair of boxes
+    const a = await cellXY(page, k, 8), b = await cellXY(page, k, 29);
+    await page.mouse.click(a.x, a.y, { button: 'right' });
+    await page.locator('#ctx-menu button', { hasText: 'Start connection here' }).click();
+    await page.mouse.click(b.x, b.y);
+    assert.match((await page.inputValue('#ascii-editor')).split('\n')[k], /\+-+>\+/);
+    assert.deepEqual(await view(), before, 'connecting keeps the view');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('regression (PR #16 review): a paste with lines of different lengths never erases text beside it', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    await page.evaluate(() => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = '\n     KEEP';
+      ed.dispatchEvent(new Event('input'));
+    });
+    const p = await cellXY(page, 0, 4);
+    await page.mouse.click(p.x, p.y);
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', '123456\nx');
+      document.getElementById('ascii-editor').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    const v = await page.inputValue('#ascii-editor');
+    assert.match(v, /KEEP/, v);
+    assert.match(v, /123456/, v);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

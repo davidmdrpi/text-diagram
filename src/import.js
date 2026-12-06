@@ -278,7 +278,7 @@
               const main = gb.parts[0];
               const storage = gb.parts.some((p) => p.shape === 'ellipse') && gb.parts.some((p) => p.shape === 'curved');
               // our export says which shape it drew; else it's worked out from the parts
-              const SHAPES = { storage: 'storage', choice: 'choice', document: 'document', io: 'io', manual: 'manual', ellipse: 'pill' };
+              const SHAPES = { storage: 'storage', choice: 'choice', document: 'document', io: 'io', manual: 'manual', trapezoid: 'trapezoid', ellipse: 'pill' };
               const shape = SHAPES[n.attrs['data-shape']] ||
                 (storage ? 'storage' : main.shape === 'choice' ? 'choice' : main.shape === 'ellipse' ? 'pill' : 'rect');
               scene.boxes.push({
@@ -746,6 +746,7 @@
       if (b.shape === 'document') tags.push('{d}');
       if (b.shape === 'io') tags.push('{io}');
       if (b.shape === 'manual') tags.push('{mo}');
+      if (b.shape === 'trapezoid') tags.push('{tr}');
       const ct = colorTag(b.fill);
       if (ct) tags.push(ct);
       b.tags = tags.join(' ');

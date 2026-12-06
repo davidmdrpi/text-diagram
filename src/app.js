@@ -209,11 +209,28 @@
     typingBurstTimer = null;
   }
 
+  /**
+   * Runs an edit that replaces the editor's text or moves its caret without letting the
+   * browser jump the view (it likes to centre the caret): the scroll position is put back,
+   * then moved only as far as needed to show the caret.
+   */
+  function withView(edit) {
+    const top = editor.scrollTop, left = editor.scrollLeft;
+    edit();
+    editor.scrollTop = top;
+    editor.scrollLeft = left;
+    const { r, c } = getCursorRC();
+    revealCell(r, c);
+    paintOverlay();
+  }
+
   function restore(snapshot) {
     endTypingBurst();
-    editor.value = snapshot.text;
-    editor.selectionStart = editor.selectionEnd = snapshot.selStart;
-    refresh();
+    withView(() => {
+      editor.value = snapshot.text;
+      editor.selectionStart = editor.selectionEnd = snapshot.selStart;
+      refresh();
+    });
   }
 
   function undo() {
@@ -250,17 +267,19 @@
     }
     endTypingBurst();
     pushUndoState();
-    editor.value = res.text;
-    const newIdx = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.cursorC);
-    editor.focus();
-    editor.selectionStart = editor.selectionEnd = newIdx;
-    virtualCursor = { text: editor.value, idx: newIdx, r: res.cursorR, c: res.cursorC };
-    if (res.selC1 !== undefined) {
-      // Select the new shape's placeholder label so typing replaces it
-      editor.selectionStart = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.selC1);
-      editor.selectionEnd = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.selC2);
-    }
-    refresh();
+    withView(() => {
+      editor.value = res.text;
+      const newIdx = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.cursorC);
+      editor.focus({ preventScroll: true });
+      editor.selectionStart = editor.selectionEnd = newIdx;
+      virtualCursor = { text: editor.value, idx: newIdx, r: res.cursorR, c: res.cursorC };
+      if (res.selC1 !== undefined) {
+        // Select the new shape's placeholder label so typing replaces it
+        editor.selectionStart = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.selC1);
+        editor.selectionEnd = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.selC2);
+      }
+      refresh();
+    });
     revealActiveBox();
     showToast(res.msg || msg);
   }
@@ -429,6 +448,13 @@
     typingBurstTimer = setTimeout(() => { typingBurstTimer = null; }, 700);
 
     if (overwriteInput(e)) return;
+    // Typing in blank space past the end of a line goes where you clicked (spaces fill the gap)
+    if (e.inputType === 'insertText' && e.data && !e.isComposing && caretInBlankSpace()) {
+      e.preventDefault();
+      const { r, c } = getCursorRC();
+      applyTyped(Grid2DEditor.overwriteBlock(editor.value, r, c, e.data));
+      return;
+    }
     // Auto-fit is an insert-mode feature: in overwrite mode every edit is literal text editing
     if (!toggleAutofit.checked || modes.overwrite || e.isComposing) return;
     const op = boxOpFor(e);
@@ -442,11 +468,7 @@
       return;
     }
     e.preventDefault();
-    if (res.text !== editor.value) editor.value = res.text; // a typed space can leave the text unchanged; the caret still moves
-    const idx = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.cursorC);
-    editor.selectionStart = editor.selectionEnd = idx;
-    virtualCursor = { text: editor.value, idx, r: res.cursorR, c: res.cursorC };
-    refresh();
+    applyTyped(res);
   });
   editor.addEventListener('input', refresh);
   editor.addEventListener('click', onCaretMove);
@@ -532,7 +554,7 @@
     const r = box.r1 + 1;
     const c = box.c1 + 1;
     const charIdx = Grid2DEditor.getIndexFromRowCol(editor.value, r, c);
-    editor.focus();
+    editor.focus({ preventScroll: true });
     editor.selectionStart = editor.selectionEnd = charIdx;
     virtualCursor = { text: editor.value, idx: charIdx, r, c };
     onCaretMove();
@@ -774,7 +796,7 @@
   }
   /** The Del button: the block selection, else a text selection, else the line or box at the caret. */
   $('btn-delete').addEventListener('click', () => {
-    editor.focus();
+    editor.focus({ preventScroll: true });
     if (blockSel) return deleteBlockSel();
     if (editor.selectionStart !== editor.selectionEnd) {
       endTypingBurst();
@@ -878,8 +900,23 @@
   const legacyOutput = $('legacy-ascii-output');
   const legacyDiffSummary = $('legacy-diff-summary');
 
+  // which ditaa the export is for: 0.10 (and 0.11) or 0.9 (the 2009 DITAA.JAR)
+  let exportTarget = '0.10';
+  try { if (localStorage.getItem('text-diagram.exporttarget') === '0.9') exportTarget = '0.9'; } catch (_) { /* no storage */ }
+  document.querySelectorAll('.export-target').forEach((b) => b.addEventListener('click', () => {
+    exportTarget = b.dataset.target;
+    try { localStorage.setItem('text-diagram.exporttarget', exportTarget); } catch (_) { /* no storage */ }
+    openModal();
+  }));
+
   function openModal() {
-    const res = DitaaParser.exportStrictLegacyDitaa(editor.value);
+    document.querySelectorAll('.export-target').forEach((b) => {
+      const on = b.dataset.target === exportTarget;
+      b.classList.toggle('bg-amber-500/25', on);
+      b.classList.toggle('text-amber-200', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    const res = exportTarget === '0.9' ? DitaaParser.exportDitaa09(editor.value) : DitaaParser.exportStrictLegacyDitaa(editor.value);
     legacyOutput.textContent = res.sanitizedText;
     const done = [
       `Healed ${res.healedArrowsCount} inline arrow(s)`,
@@ -890,6 +927,8 @@
       res.colorsConverted && `${res.colorsConverted} c#RRGGBB made cRGB`,
       res.macrosExpanded && `${res.macrosExpanded} legend macro(s) written out in their box`,
       res.textSwapped && `${res.textSwapped} character(s) in text swapped for look-alikes`,
+      res.colorsMoved && `${res.colorsMoved} color tag(s) moved below their box's children`,
+      res.whitesAdded && `${res.whitesAdded} cFFF added to keep container(s) white`,
       res.droppedArrowsCount && `${res.droppedArrowsCount} arrow(s) could not be kept`
     ].filter(Boolean);
     // what ditaa will show differently (nothing silently lost)
@@ -1032,7 +1071,7 @@
   try {
     const saved = JSON.parse(localStorage.getItem('text-diagram.conn') || '{}');
     if (typeof saved.dashed === 'boolean') conn.dashed = saved.dashed;
-    if (typeof saved.arrow === 'boolean') conn.arrow = saved.arrow;
+    if (typeof saved.arrow === 'boolean' || saved.arrow === 'both') conn.arrow = saved.arrow;
   } catch (_) { /* storage unavailable: defaults */ }
   const dashedBtn = $('toggle-conn-dashed');
   const arrowBtn = $('toggle-conn-arrow');
@@ -1043,15 +1082,21 @@
       ? 'Connections: dashed lines (click for solid)'
       : 'Connections: solid lines (click for dashed)';
     dashedBtn.setAttribute('aria-pressed', String(conn.dashed));
-    arrowBtn.textContent = conn.arrow ? '─▸' : '──';
-    arrowBtn.title = conn.arrow
-      ? 'Connections end in an arrowhead (click for plain lines)'
-      : 'Connections are plain lines (click to add an arrowhead)';
-    arrowBtn.setAttribute('aria-pressed', String(conn.arrow));
+    // three states: arrow at the end → arrows at both ends → plain line
+    arrowBtn.textContent = conn.arrow === 'both' ? '◂─▸' : conn.arrow ? '─▸' : '──';
+    arrowBtn.title = conn.arrow === 'both'
+      ? 'Connections get an arrowhead at both ends (click for plain lines)'
+      : conn.arrow
+        ? 'Connections end in an arrowhead (click for arrowheads at both ends)'
+        : 'Connections are plain lines (click to add an arrowhead)';
+    arrowBtn.setAttribute('aria-pressed', conn.arrow === 'both' ? 'mixed' : String(conn.arrow));
     try { localStorage.setItem('text-diagram.conn', JSON.stringify({ dashed: conn.dashed, arrow: conn.arrow })); } catch (_) { /* ignore */ }
   }
   dashedBtn.addEventListener('click', () => { conn.dashed = !conn.dashed; renderConnToggles(); });
-  arrowBtn.addEventListener('click', () => { conn.arrow = !conn.arrow; renderConnToggles(); });
+  arrowBtn.addEventListener('click', () => {
+    conn.arrow = conn.arrow === true ? 'both' : conn.arrow === 'both' ? false : true;
+    renderConnToggles();
+  });
   renderConnToggles();
 
   // A pending start belongs to the exact diagram it was placed in: any change to the text
@@ -1095,13 +1140,13 @@
     const res = Grid2DEditor.connectTo(editor.value, conn.pending, cell.r, cell.c, { dashed: conn.dashed, arrow: conn.arrow });
     setPending(null);
     if (res.error) res.error += ' (connection cancelled)';
-    applyGridOperationResult(res, 'Connected');
+    applyGridOperationResult(res, res.note ? `Connected (${res.note})` : 'Connected');
   }
 
   /** While a connection is pending the menu is just: connect here, or cancel. */
   function openPendingMenu(ev, cell) {
     const t = Grid2DEditor.connectionTarget(editor.value, cell.r, cell.c);
-    const style = `${conn.dashed ? 'dashed' : 'solid'}${conn.arrow ? ', arrow' : ''}`;
+    const style = `${conn.dashed ? 'dashed' : 'solid'}${conn.arrow === 'both' ? ', arrows both ends' : conn.arrow ? ', arrow' : ''}`;
     const to = !t ? '' : t.kind === 'wall' ? ` to “${t.hit.name}”` : t.kind === 'wire' ? ' to this line' : '';
     ctxMenu.appendChild(menuHeader(`Connection${to}`));
     if (t) ctxMenu.appendChild(menuItem(`→ Connect to here (${style})`, () => connectPendingAt(cell)));
@@ -1147,18 +1192,18 @@
     if (hit) {
       ctxMenu.appendChild(menuItem(`▭ Select box “${hit.name}”`, () => {
         const b = hit.box;
-        editor.focus();
+        editor.focus({ preventScroll: true });
         setBlock({ r1: b.r1, c1: b.c1, r2: b.r2, c2: b.c2, kind: 'rect' });
         showToast('Box selected: Ctrl+C or Ctrl+X, then click and Ctrl+V to paste it');
       }));
     }
     ctxMenu.appendChild(menuItem('▭ Select row', () => {
-      editor.focus();
+      editor.focus({ preventScroll: true });
       setBlock({ r1: cell.r, r2: cell.r, c1: 0, c2: diagramWidth() - 1, kind: 'rows' });
       showToast('Row selected: Ctrl+C, then click a line and Ctrl+V to insert it above that line');
     }));
     ctxMenu.appendChild(menuItem('▯ Select column', () => {
-      editor.focus();
+      editor.focus({ preventScroll: true });
       setBlock({ r1: 0, r2: Math.max(0, Grid2DEditor.diagramLineCount(editor.value) - 1), c1: cell.c, c2: cell.c, kind: 'cols' });
       showToast('Column selected: Ctrl+C, then click and Ctrl+V to insert it before that column');
     }));
@@ -1176,25 +1221,16 @@
       if (box) ctxMenu.appendChild(menuItem(`✕ Delete box “${Grid2DEditor.boxName(lastAst, box)}”`, () => deleteBox(box)));
     }
     const hasSel = editor.selectionStart !== editor.selectionEnd || !!blockSel;
-    ctxMenu.appendChild(menuItem('Cut', () => { editor.focus(); if (blockSel) copyBlock(true); else document.execCommand('cut'); }, { disabled: !hasSel, hint: 'Ctrl+X' }));
-    ctxMenu.appendChild(menuItem('Copy', () => { editor.focus(); if (blockSel) copyBlock(false); else document.execCommand('copy'); }, { disabled: !hasSel, hint: 'Ctrl+C' }));
+    ctxMenu.appendChild(menuItem('Cut', () => { editor.focus({ preventScroll: true }); if (blockSel) copyBlock(true); else document.execCommand('cut'); }, { disabled: !hasSel, hint: 'Ctrl+X' }));
+    ctxMenu.appendChild(menuItem('Copy', () => { editor.focus({ preventScroll: true }); if (blockSel) copyBlock(false); else document.execCommand('copy'); }, { disabled: !hasSel, hint: 'Ctrl+C' }));
     ctxMenu.appendChild(menuItem('Paste', async () => {
-      editor.focus();
+      editor.focus({ preventScroll: true });
       try {
         const clip = await navigator.clipboard.readText();
         // "Paste" pastes where you right-clicked, even inside a block selection (Ctrl+V
         // with a block selected replaces it)
         if (blockSel) setBlock(null);
-        if (pasteSpecial(clip)) return;
-        // Same path as typing: pasting into a box grows it and replaces a selection there
-        const res = toggleAutofit.checked && !modes.overwrite ? boxEdit({ type: 'insert', text: clip }) : null;
-        if (res && !res.error) applyGridOperationResult(res);
-        else {
-          if (res && res.error) showToast(`Pasted as plain text (${res.error.replace(/^Cannot [^:]*:\s*/, '')})`);
-          pushUndoState();
-          editor.setRangeText(clip, editor.selectionStart, editor.selectionEnd, 'end');
-          refresh();
-        }
+        pasteText(clip);
       } catch (_) {
         showError('Press Ctrl+V to paste (the browser blocked clipboard access)');
       }
@@ -1225,7 +1261,7 @@
     if (saved && saved.s !== saved.e && saved.value === editor.value) {
       const idx = Grid2DEditor.getIndexFromRowCol(editor.value, cell.r, cell.c);
       if (idx >= saved.s && idx <= saved.e) {
-        editor.focus();
+        editor.focus({ preventScroll: true });
         editor.selectionStart = saved.s;
         editor.selectionEnd = saved.e;
       }
@@ -1235,7 +1271,7 @@
       // The same caret a left click gives: the nearest gap in insert mode, the cell in overwrite
       const at = caretCellAt(ev);
       const idx = Grid2DEditor.getIndexFromRowCol(editor.value, at.r, at.c);
-      editor.focus();
+      editor.focus({ preventScroll: true });
       editor.selectionStart = editor.selectionEnd = idx;
       virtualCursor = { text: editor.value, idx, r: at.r, c: at.c };
       onCaretMove();
@@ -1285,8 +1321,8 @@
     try { localStorage.setItem('text-diagram.editmodes', JSON.stringify(modes)); } catch (_) { /* ignore */ }
     paintOverlay();
   }
-  ovrBtn.addEventListener('click', () => { modes.overwrite = !modes.overwrite; renderModeToggles(); editor.focus(); });
-  blockBtn.addEventListener('click', () => { modes.block = !modes.block; renderModeToggles(); editor.focus(); });
+  ovrBtn.addEventListener('click', () => { modes.overwrite = !modes.overwrite; renderModeToggles(); editor.focus({ preventScroll: true }); });
+  blockBtn.addEventListener('click', () => { modes.block = !modes.block; renderModeToggles(); editor.focus({ preventScroll: true }); });
 
   let metricsCache = null;
   const metrics = () => metricsCache || (metricsCache = editorMetrics());
@@ -1299,9 +1335,10 @@
   function paintOverlay() {
     if (!overlay) return;
     const showCaret = modes.overwrite && document.activeElement === editor && editor.selectionStart === editor.selectionEnd && !blockSel;
+    const showVirtual = !modes.overwrite && document.activeElement === editor && !blockSel && caretInBlankSpace();
     // Leave the page alone when there's nothing to draw: changing it during a mouse drag
     // would cancel the browser's own text selection
-    if (!blockSel && !showCaret && !moveDrag) {
+    if (!blockSel && !showCaret && !showVirtual && !moveDrag) {
       if (overlay.firstChild) overlay.textContent = '';
       return;
     }
@@ -1332,6 +1369,10 @@
     if (showCaret) {
       const { r, c } = getCursorRC();
       rect(r, c, r, c, 'background:rgba(251,191,36,.45)', 'ovr-caret');
+    }
+    if (showVirtual) { // (the browser's own caret can only sit at the end of the line)
+      const { r, c } = getCursorRC();
+      rect(r, c, r, c, 'border-left:2px solid #e2e8f0;width:0', 'virtual-caret');
     }
   }
 
@@ -1381,8 +1422,11 @@
     const { cw } = metrics();
     const cs = getComputedStyle(editor);
     const x = ev.clientX - editor.getBoundingClientRect().left - editor.clientLeft - parseFloat(cs.paddingLeft) + editor.scrollLeft;
-    const line = editor.value.split('\n')[cell.r];
-    return { r: cell.r, c: Math.min(Math.max(0, Math.round(x / cw)), line === undefined ? 0 : line.length) };
+    const line = editor.value.split('\n')[cell.r] || '';
+    const c = Math.max(0, Math.round(x / cw));
+    // within the text: the nearest gap; past the end of the line: the cell clicked, so typing
+    // or pasting goes right there (the gap is filled with spaces)
+    return { r: cell.r, c: c <= line.length ? c : cell.c };
   }
 
   // In block mode a drag selects a rectangle (Alt+drag: lines, as usual); with block mode
@@ -1393,7 +1437,7 @@
     // Alt or Shift the press starts or extends a selection instead)
     if (blockSel && !ev.shiftKey && !ev.altKey && inBlock(cellAt(ev))) {
       ev.preventDefault();
-      editor.focus();
+      editor.focus({ preventScroll: true });
       moveDrag = { start: cellAt(ev), block: { ...blockSel }, dr: 0, dc: 0 };
       return;
     }
@@ -1402,7 +1446,7 @@
       return;
     }
     ev.preventDefault();
-    editor.focus();
+    editor.focus({ preventScroll: true });
     if (ev.shiftKey) {
       const from = blockSel ? blockSel.anchor : getCursorRC();
       setBlock({ ...rectFromPoints(from, cellAt(ev)), kind: 'rect' });
@@ -1529,11 +1573,21 @@
 
   /** Applies a plain-text result at the caret within the current typing burst (no auto-fit). */
   function applyTyped(res) {
-    if (res.text !== editor.value) editor.value = res.text;
-    const idx = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.cursorC);
-    editor.selectionStart = editor.selectionEnd = idx;
-    virtualCursor = { text: editor.value, idx, r: res.cursorR, c: res.cursorC };
-    refresh();
+    withView(() => {
+      if (res.text !== editor.value) editor.value = res.text; // a typed space can leave the text unchanged; the caret still moves
+      const idx = Grid2DEditor.getIndexFromRowCol(editor.value, res.cursorR, res.cursorC);
+      editor.selectionStart = editor.selectionEnd = idx;
+      virtualCursor = { text: editor.value, idx, r: res.cursorR, c: res.cursorC };
+      refresh();
+    });
+  }
+
+  /** Whether the caret is past the end of its line (or below the last line): blank space. */
+  function caretInBlankSpace() {
+    if (editor.selectionStart !== editor.selectionEnd) return false;
+    const { r, c } = getCursorRC();
+    const lines = editor.value.split('\n');
+    return r >= lines.length || c > lines[r].length;
   }
 
   /** Overwrite mode: a typed character replaces the one under the caret; Backspace/Delete blank. */
@@ -1643,9 +1697,40 @@
     applyGridOperationResult(res, msg);
     return true;
   }
+  /**
+   * Pastes text at the caret (Ctrl+V and the menu): a block, or in overwrite mode, as above;
+   * into blank space (past the end of a line, or below the text) right where you clicked,
+   * keeping its shape, when the space it takes is empty; else like typing (into a box it
+   * grows the box), or as plain text.
+   */
+  function pasteText(clip) {
+    if (pasteSpecial(clip)) return;
+    const G = Grid2DEditor;
+    const text = clip.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+    if (caretInBlankSpace()) {
+      const { r, c } = getCursorRC();
+      const lines = editor.value.split('\n');
+      // overwriteBlock writes the whole rectangle (short lines padded to the widest), so all
+      // of it must be empty, not just each line's own text
+      const w = Math.max(...text.split('\n').map((l) => l.length));
+      const free = text.split('\n').every((_, i) => (lines[r + i] || '').slice(c, c + w).trim() === '');
+      if (free) return applyGridOperationResult({ ...G.overwriteBlock(editor.value, r, c, text) }, 'Pasted where you clicked');
+    }
+    const res = toggleAutofit.checked && !modes.overwrite ? boxEdit({ type: 'insert', text: clip }) : null;
+    if (res && !res.error) return applyGridOperationResult(res);
+    if (res && res.error) showToast(`Pasted as plain text (${res.error.replace(/^Cannot [^:]*:\s*/, '')})`);
+    endTypingBurst();
+    pushUndoState();
+    withView(() => {
+      editor.setRangeText(clip, editor.selectionStart, editor.selectionEnd, 'end');
+      refresh();
+    });
+  }
   editor.addEventListener('paste', (e) => {
     const clip = e.clipboardData && e.clipboardData.getData('text/plain');
-    if (clip && pasteSpecial(clip)) e.preventDefault();
+    if (!clip) return;
+    e.preventDefault(); // (pasted here, so the view doesn't jump)
+    pasteText(clip);
   });
 
   /** Insert toggles overwrite; with a block selected, Delete/Backspace remove it and other keys drop it. */
