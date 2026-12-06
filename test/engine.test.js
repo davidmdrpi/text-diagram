@@ -2536,3 +2536,31 @@ test('ditaa 0.9 editing: a connection through a container wall is written detach
   assert.ok(!Grid2DEditor.insertShapeAt(box, 4, 8, 'box', { dialect: '0.9' }).error);
   assert.ok(!Grid2DEditor.insertShapeAt(box, 3, 7, 'box').error, 'other modes allow it');
 });
+
+test('regression (PR #17 review): a free line can\'t be moved past the top or left edge (nothing is erased)', () => {
+  assert.match(Grid2DEditor.moveLine('--->', 0, 1, -1, 0).error, /past the edge/);
+  assert.match(Grid2DEditor.moveLine('|\n|\nv', 1, 0, 0, -1).error, /past the edge/);
+  // the other way it moves
+  assert.equal(Grid2DEditor.moveLine('|\n|\nv', 1, 0, 0, 1).text, ' |\n |\n v');
+  assert.equal(Grid2DEditor.moveLine('--->', 0, 1, 1, 0).text, '\n--->');
+});
+
+test('regression (PR #17 review): resizing from the top works on . \' rounded boxes, and neighbours stay', () => {
+  const P = new DitaaParser(LENIENT);
+  const one = "\n\n.-----.\n|  A  |\n'-----'";
+  let r = Grid2DEditor.resizeBoxSide(one, P.parse(one).boxes[0], 0, 1, 'top');
+  assert.deepEqual(P.parse(r.text).boxes.map((b) => [b.r1, b.r2]), [[1, 4]], 'the top wall moved up, the bottom stayed');
+  assert.deepEqual(r.text.split('\n'), ['', '.-----.', '|     |', '|  A  |', "'-----'"]);
+  // a rounded neighbour beside it
+  const two = "\n\n.-----.   .---.\n|  A  |   | B |\n'-----'   '---'";
+  const A = P.parse(two).boxes.find((b) => b.lines[0] === 'A');
+  r = Grid2DEditor.resizeBoxSide(two, A, 0, 1, 'top');
+  assert.deepEqual(P.parse(r.text).boxes.map((b) => [b.lines[0], b.r1, b.r2]), [['A', 1, 4], ['B', 2, 4]]);
+  // a rounded box right above: still there afterwards (moved up out of the way, or refused)
+  const stack = ".---.\n| B |\n'---'\n.-----.\n|  A  |\n'-----'";
+  const A2 = P.parse(stack).boxes.find((b) => b.lines[0] === 'A');
+  // (B is at the top edge, so the drawing below makes the room; the new row is A's top one)
+  r = Grid2DEditor.resizeBoxSide(stack, A2, 0, 1, 'top');
+  assert.deepEqual(r.text.split('\n'), ['.---.', '| B |', "'---'", '.-----.', '|     |', '|  A  |', "'-----'"]);
+  assert.deepEqual(P.parse(r.text).boxes.map((b) => b.lines[0]).sort(), ['A', 'B']);
+});

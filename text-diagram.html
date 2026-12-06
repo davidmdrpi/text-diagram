@@ -2467,6 +2467,8 @@
       if ((!horizontal && !vertical) || !box || box.shape === 'choice') return this.resizeBox(rawText, box, dw, dh);
       const parser = new DitaaParser({ extensions: true });
       let lines = rawText.replace(/\r\n?/g, '\n').split('\n');
+      // (never the other side instead: that would look like it worked)
+      const sideError = { error: `Can’t resize this box from the ${side}: move the caret near the ${side === 'left' ? 'right' : 'bottom'} wall instead` };
       if (horizontal) {
         const keep = lines.map((l) => DitaaParser.isLegendOrCommentLine(l));
         const SW = { '<': '>', '>': '<', '/': '\\', '\\': '/', '(': ')', ')': '(', '[': ']', ']': '[', '{': '}', '}': '{' };
@@ -2475,11 +2477,11 @@
         const W = Math.max(0, ...lines.map((l, i) => (keep[i] ? 0 : l.length)));
         const flipped = lines.map((l, i) => (keep[i] ? '' : flip(l, W)));
         const fbox = parser.parse(flipped.join('\n')).boxes.find((b) => b.r1 === box.r1 && b.r2 === box.r2 && b.c1 === W - 1 - box.c2 && b.c2 === W - 1 - box.c1);
-        if (!fbox) return this.resizeBox(rawText, box, dw, dh);
+        if (!fbox) return sideError;
         const res = this.resizeBox(flipped.join('\n'), fbox, dw, dh);
         if (!res || res.error) return res;
         const out = res.text.split('\n');
-        if (out.length !== lines.length) return this.resizeBox(rawText, box, dw, dh);
+        if (out.length !== lines.length) return sideError;
         const W2 = Math.max(W, ...out.map((l, i) => (keep[i] ? 0 : l.length)));
         let back = out.map((l, i) => (keep[i] ? null : flip(l, W2)));
         // the diagram had to move right to make room at the left edge: take back any of
@@ -2496,13 +2498,14 @@
       while (tail > 0 && (DitaaParser.isLegendOrCommentLine(lines[tail - 1]) || !lines[tail - 1].trim())) tail--;
       const legend = lines.slice(tail);
       lines = lines.slice(0, tail);
-      if (lines.some((l) => DitaaParser.isLegendOrCommentLine(l))) return this.resizeBox(rawText, box, dw, dh);
-      const SV = { '^': 'v', 'v': '^', '/': '\\', '\\': '/' };
+      if (lines.some((l) => DitaaParser.isLegendOrCommentLine(l))) return { error: 'Can’t resize from the top with # lines between the drawing’s lines: move the caret near the bottom wall instead' };
+      // ('.' tops and "'" bottoms are rounded corners too: they trade places like / and \)
+      const SV = { '^': 'v', 'v': '^', '/': '\\', '\\': '/', '.': "'", "'": '.' };
       const flipRows = (ls) => ls.slice().reverse().map((l) => l.split('').map((ch) => SV[ch] || ch).join(''));
       const R = lines.length;
       const flipped = flipRows(lines);
       const fbox = parser.parse(flipped.join('\n')).boxes.find((b) => b.c1 === box.c1 && b.c2 === box.c2 && b.r1 === R - 1 - box.r2 && b.r2 === R - 1 - box.r1);
-      if (!fbox) return this.resizeBox(rawText, box, dw, dh);
+      if (!fbox) return sideError;
       const res = this.resizeBox(flipped.join('\n'), fbox, dw, dh);
       if (!res || res.error) return res;
       let out = res.text.split('\n');
@@ -4052,6 +4055,8 @@
         for (let y = a.r + sr, x = a.c + sc; ; y += sr, x += sc) { cells.push({ r: y, c: x }); if (y === b.r && x === b.c) break; }
       }
       if (new Set(cells.map((p) => `${p.r},${p.c}`)).size !== cells.length) return { error: 'The line can’t move further: it would run back over itself' };
+      // (checked before anything changes: a cell off the top or left edge doesn't exist)
+      if (cells.some((p) => p.r < 0 || p.c < 0)) return { error: 'The line can’t move past the edge of the drawing' };
       // each end still leaves its wall straight out
       const m = cells.length;
       const out0 = ports[0] && (m > 1 ? dirOf(ports[0], cells[0]) === dirOf(cells[0], cells[1]) : true);
