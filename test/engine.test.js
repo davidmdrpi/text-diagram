@@ -2300,3 +2300,118 @@ test('regression (PR #15 review 5): a legend text with $ sequences is written in
     assert.equal(out.macrosExpanded, 1);
   }
 });
+
+test('{tr} is a trapezoid (narrow side up), in both modes; import gives {tr} back', () => {
+  const text = '+----------+\n| Tray {tr}|\n+----------+';
+  for (const p of [new DitaaParser(), new DitaaParser(LENIENT)]) {
+    const ast = p.parse(text);
+    assert.equal(ast.boxes[0].shape, 'trapezoid');
+    assert.deepEqual(ast.boxes[0].lines, ['Tray']);
+    assert.match(p.renderSVG(ast), /data-shape="trapezoid"/);
+  }
+  const I = require('../src/import.js');
+  assert.match(I.importDiagram(render(text)).text, /\{tr\}/);
+  // toggling a shape tag swaps {tr} like any other shape
+  const box = parse(text).boxes[0];
+  const res = Grid2DEditor.toggleTag(text, box, '{mo}');
+  assert.equal(parse(res.text).boxes[0].shape, 'manual');
+});
+
+test('ditaa 0.9 export: a container\'s color tag goes below its children, so the later-tag-wins rule keeps every color', () => {
+  const text = [
+    '+----------------+',
+    '| A cRED         |',
+    '|  +--------+    |',
+    '|  | B cBLU |    |',
+    '|  +--------+    |',
+    '+----------------+',
+    '',
+    '+--------------------+',
+    '| Outer              |',
+    '|  +-------------+   |',
+    '|  | Mid  cGRE   |   |',
+    '|  | +-------+   |   |',
+    '|  | | Leaf  |   |   |',
+    '|  | | cYEL  |   |   |',
+    '|  | +-------+   |   |',
+    '|  +-------------+   |',
+    '+--------------------+'
+  ].join('\n');
+  const res = DitaaParser.exportDitaa09(text);
+  const out = res.sanitizedText.split('\n');
+  assert.deepEqual(out.slice(0, 7), [
+    '+----------------+',
+    '| A              |',
+    '|  +--------+    |',
+    '|  | B cBLU |    |',
+    '|  +--------+    |',
+    '| cRED           |', // a row was added: there was no room below B
+    '+----------------+'
+  ]);
+  // 0.9's rule: the last tag (reading order) inside a box colors it
+  const ast = new DitaaParser().parse(res.sanitizedText);
+  const last = (b) => {
+    let tok = null;
+    out.forEach((l, r) => { for (const m of l.matchAll(/\bc(?:BLU|GRE|YEL|RED|PNK|BLK)\b|\bc[0-9A-F]{3}\b/g)) if (r > b.r1 && r < b.r2 && m.index > b.c1 && m.index < b.c2) tok = m[0]; });
+    return tok;
+  };
+  const by = (name) => ast.boxes.find((b) => b.lines[0] === name || (b.isContainer && out[b.r1 + 1].includes(name)));
+  assert.equal(last(by('A')), 'cRED');
+  assert.equal(last(by('B')), 'cBLU');
+  assert.equal(last(by('Mid')), 'cGRE');
+  assert.equal(last(by('Leaf')), 'cYEL');
+  assert.equal(last(by('Outer')), 'cFFF', 'an untagged container with tagged boxes inside stays white');
+  assert.equal(res.colorsMoved, 2);
+  assert.equal(res.whitesAdded, 1);
+  // the preview's colors are unchanged
+  const before = parse(text).boxes.map((b) => b.colorKey).sort();
+  assert.deepEqual(parse(res.sanitizedText).boxes.filter((b) => b.colorKey).map((b) => b.colorKey).sort(), before.filter(Boolean).sort());
+});
+
+test('ditaa 0.9 export: a box that already reads right is left alone', () => {
+  const text = '+-----------+\n| A         |\n| +-------+ |\n| | B     | |\n| +-------+ |\n| cRED      |\n+-----------+';
+  const res = DitaaParser.exportDitaa09(text);
+  assert.equal(res.sanitizedText, text);
+  assert.equal(res.colorsMoved, 0);
+  assert.equal(res.whitesAdded, 0);
+});
+
+test('ditaa 0.9 export notes: nested special shapes, lines through walls, boxes without a gap', () => {
+  const text = [
+    '+--------------+',
+    '|  +-------+   |      +----+',
+    '|  | {s}   |---+------| C  |', // (the editor draws a '+' where a line crosses a wall)
+    '|  +-------+   |      +----+',
+    '+--------------+',
+    '    +----+',
+    '    | D  |',
+    '    +----+'
+  ].join('\n');
+  const notes = DitaaParser.exportDitaa09(text).notes.join('\n');
+  assert.match(notes, /1 special shape\(s\).*draw as plain boxes/);
+  assert.match(notes, /1 line\(s\) run through a box wall/);
+  // D right under the container, and the {s} box right under the container's top wall
+  assert.match(notes, /2 pair\(s\) of boxes touch/);
+  assert.match(notes, /rounds every corner/);
+  // the plain export doesn't add 0.9 notes
+  assert.doesNotMatch(DitaaParser.exportStrictLegacyDitaa(text).notes.join('\n'), /0\.9/);
+});
+
+test('routing keeps a new connection in its own lane, not right beside an existing one', () => {
+  let text = [
+    '+---+                      +---+',
+    '| A |                      | B |',
+    '+---+                      +---+',
+    '', '', '', '', '', '',
+    '+---+                      +---+',
+    '| C |                      | D |',
+    '+---+                      +---+'
+  ].join('\n');
+  text = Grid2DEditor.connectPorts(text, { r: 2, c: 2 }, { r: 9, c: 29 }).text;
+  const res = Grid2DEditor.connectPorts(text, { r: 2, c: 3 }, { r: 9, c: 28 });
+  const rows = res.text.split('\n');
+  // the long horizontal runs of the two routes are at least one blank row apart
+  const runs = rows.map((l, r) => ({ r, n: (l.match(/-{10,}/) || [''])[0].length })).filter((x) => x.n).map((x) => x.r);
+  assert.equal(runs.length, 2, res.text);
+  assert.ok(Math.abs(runs[0] - runs[1]) >= 2, res.text);
+});

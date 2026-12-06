@@ -20,10 +20,11 @@
   };
 
   // {c} = choice / conditional diamond (as in ditaa 0.9+, PlantUML and Asciidoctor Diagram)
-  const SHAPE_TAGS = { '{s}': 'storage', '{d}': 'document', '{io}': 'io', '{mo}': 'manual', '{o}': 'ellipse', '{c}': 'choice' };
+  // {tr} = trapezoid: {mo} upside down (narrow side up), as in ditaa 0.9+
+  const SHAPE_TAGS = { '{s}': 'storage', '{d}': 'document', '{io}': 'io', '{mo}': 'manual', '{tr}': 'trapezoid', '{o}': 'ellipse', '{c}': 'choice' };
   const NAMED_COLOR_RE = /\bc(?:BLU|GRE|YEL|RED|PNK|BLK)\b/;
   // Shape tags, named colors, c#RRGGBB and ditaa-style cRGB (uppercase hex only, so words like "cafe" stay text).
-  const TAG_RE = /\{(?:s|d|io|mo|o|c|\*)\}|\bc(?:BLU|GRE|YEL|RED|PNK|BLK)\b|\bc#[0-9a-fA-F]{6}\b|\bc[0-9A-F]{3}\b/g;
+  const TAG_RE = /\{(?:s|d|io|mo|tr|o|c|\*)\}|\bc(?:BLU|GRE|YEL|RED|PNK|BLK)\b|\bc#[0-9a-fA-F]{6}\b|\bc[0-9A-F]{3}\b/g;
 
   // "# [D] = Diagram Engine", "# D: Diagram Engine", "[D] = Diagram Engine"
   const LEGEND_RE = /^\s*#?\s*(?:\[([A-Za-z0-9_]+)\]|([A-Za-z0-9_]{1,3}))\s*(?:=|:)\s*(.+)$/;
@@ -311,7 +312,7 @@
     }
 
     /**
-     * Extracts interior text, strips ditaa tags ({s}, {d}, {io}, {mo}, {o}, {*}, cBLU, c#RRGGBB, cRGB),
+     * Extracts interior text, strips ditaa tags ({s}, {d}, {io}, {mo}, {tr}, {o}, {*}, cBLU, c#RRGGBB, cRGB),
      * and records inline border arrows.
      */
     extractBoxMetadata(grid, rect, cellRole, inlineBorderArrows, seenInline, legends) {
@@ -762,6 +763,9 @@
         } else if (box.shape === 'manual') {
           const inset = Math.min(14, w * 0.12);
           svg += `<path d="M ${x} ${y} L ${x + w} ${y} L ${x + w - inset} ${y + h} L ${x + inset} ${y + h} Z" ${common}${filterAttr} />`;
+        } else if (box.shape === 'trapezoid') {
+          const inset = Math.min(14, w * 0.12);
+          svg += `<path d="M ${x + inset} ${y} L ${x + w - inset} ${y} L ${x + w} ${y + h} L ${x} ${y + h} Z" ${common}${filterAttr} />`;
         } else if (box.shape === 'choice') {
           // Conditional diamond: vertices at the centres of the four walls (the ASCII '+' ports)
           svg += `<polygon points="${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}" ${common} stroke-linejoin="round"${filterAttr} />`;
@@ -971,6 +975,117 @@
         macrosExpanded: fixed.macros,
         textSwapped: fixed.swapped,
         notes: fixed.notes
+      };
+    }
+
+    /**
+     * Export for ditaa 0.9 (the 2009 DITAA.JAR). Everything the plain export does, plus:
+     *  - colors: in 0.9 a color tag fills every box that encloses it, in reading order, so the
+     *    last tag inside a box wins (an untagged container takes its last child's color). Each
+     *    box's own tag is moved to a row below all of its children (a row is added when there's
+     *    no room), and an untagged container with tagged boxes inside gets cFFF there, so every
+     *    box shows the color the preview shows;
+     *  - notes for what 0.9 draws differently: special shapes inside another box draw as plain
+     *    boxes, lines through a box wall get gaps (nested boxes only connect to their siblings),
+     *    boxes need a blank row or column between them.
+     */
+    static exportDitaa09(rawText) {
+      const base = DitaaParser.exportStrictLegacyDitaa(rawText);
+      let lines = base.sanitizedText.split('\n');
+      const notes = [];
+      const COLOR_TOKEN = /\bc(?:BLU|GRE|YEL|RED|PNK|BLK)\b|\bc[0-9A-F]{3}\b/g;
+      const parser = new DitaaParser();
+      const area = (b) => (b.r2 - b.r1) * (b.c2 - b.c1);
+      const inside = (b, r, c) => r > b.r1 && r < b.r2 && c > b.c1 && c < b.c2;
+      const within = (o, b) => o !== b && o.r1 >= b.r1 && o.r2 <= b.r2 && o.c1 >= b.c1 && o.c2 <= b.c2;
+      const get = (r, c) => (lines[r] || '')[c] || ' ';
+      const set = (r, c, ch) => { const l = (lines[r] || '').padEnd(c + 1); lines[r] = l.slice(0, c) + ch + l.slice(c + 1); };
+      const free = (r, c, len) => { for (let k = -1; k <= len; k++) if (get(r, c + k) !== ' ') return false; return true; };
+      let moved = 0, whites = 0, rowsAdded = 0;
+      const stuck = new Set();
+      for (let guard = 0; guard < 400; guard++) {
+        const ast = parser.parse(lines.join('\n'));
+        const boxes = ast.boxes.slice().sort((p, q) => area(p) - area(q));
+        const owner = (r, c) => boxes.find((b) => inside(b, r, c));
+        const tokens = [];
+        lines.forEach((line, r) => {
+          if (DitaaParser.isLegendOrCommentLine(line)) return;
+          for (const m of line.matchAll(COLOR_TOKEN)) {
+            const role = (ast.cellRole[r] && ast.cellRole[r][m.index]) || 'empty';
+            if (role !== 'empty' && role !== 'box-interior') continue;
+            const b = owner(r, m.index);
+            if (b) tokens.push({ r, c: m.index, tok: m[0], owner: b });
+          }
+        });
+        // (tokens are in reading order: top to bottom, left to right)
+        const fix = boxes.find((b) => {
+          if (stuck.has(`${b.r1},${b.c1}`)) return false;
+          const own = tokens.filter((t) => t.owner === b);
+          const wanted = own.length ? own[own.length - 1].tok : null;
+          const all = tokens.filter((t) => inside(b, t.r, t.c));
+          const got = all.length ? all[all.length - 1].tok : null;
+          return wanted !== got;
+        });
+        if (!fix) break;
+        const own = tokens.filter((t) => t.owner === fix);
+        const tag = own.length ? own[own.length - 1].tok : 'cFFF';
+        for (const t of own) for (let k = 0; k < t.tok.length; k++) set(t.r, t.c + k, ' ');
+        const kids = boxes.filter((o) => within(o, fix));
+        const others = tokens.filter((t) => t.owner !== fix && inside(fix, t.r, t.c));
+        const minRow = Math.max(fix.r1, ...kids.map((k) => k.r2), ...others.map((t) => t.r)) + 1;
+        const spot = (r) => {
+          for (let c = fix.c1 + 2; c + tag.length < fix.c2; c++) if (free(r, c, tag.length)) return c;
+          return -1;
+        };
+        let at = null;
+        for (let r = fix.r2 - 1; r >= minRow && !at; r--) { const c = spot(r); if (c >= 0) at = { r, c }; }
+        if (!at) {
+          Grid2DEditor.insertContinuingRow(lines, fix.r2);
+          rowsAdded++;
+          const c = spot(fix.r2);
+          if (c >= 0) at = { r: fix.r2, c };
+        }
+        if (!at) { // (only when the box is too narrow for the tag)
+          stuck.add(`${fix.r1},${fix.c1}`);
+          notes.push(`a box at row ${fix.r1 + 1} is too narrow for its color tag to go below its children; ditaa 0.9 may color it like its last child`);
+          continue;
+        }
+        [...tag].forEach((ch, k) => set(at.r, at.c + k, ch));
+        if (own.length) moved++; else whites++;
+      }
+      // what 0.9 draws differently
+      const ast = parser.parse(lines.join('\n'));
+      const boxes = ast.boxes;
+      const parentOf = (b) => boxes.filter((o) => within(b, o)).sort((p, q) => area(p) - area(q))[0];
+      const nestedShapes = boxes.filter((b) => b.shape !== 'rect' && parentOf(b));
+      if (nestedShapes.length) notes.push(`${nestedShapes.length} special shape(s) ({s} {d} {io} {c} {mo} {tr} {o}) inside another box draw as plain boxes in ditaa 0.9 (they work at the top level)`);
+      const H = (ch) => '-=<>+*'.includes(ch) && ch !== ' ';
+      const V = (ch) => '|:^v+*'.includes(ch) && ch !== ' ';
+      let crossings = 0;
+      for (const b of boxes) {
+        for (let r = b.r1 + 1; r < b.r2; r++) for (const c of [b.c1, b.c2]) if (H(get(r, c - 1)) && H(get(r, c + 1))) crossings++;
+        for (let c = b.c1 + 1; c < b.c2; c++) for (const r of [b.r1, b.r2]) if (V(get(r - 1, c)) && V(get(r + 1, c))) crossings++;
+      }
+      if (crossings) notes.push(`${crossings} line(s) run through a box wall: ditaa 0.9 draws them as line, gap, wall, gap, line (nested boxes only connect to their siblings; route around the box instead)`);
+      let close = 0;
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i], b = boxes[j];
+          const [o, n] = within(a, b) ? [b, a] : within(b, a) ? [a, b] : [null, null];
+          if (o) {
+            if (n.r1 - o.r1 < 2 || o.r2 - n.r2 < 2 || n.c1 - o.c1 < 2 || o.c2 - n.c2 < 2) close++;
+          } else if (a.r1 <= b.r2 + 1 && b.r1 <= a.r2 + 1 && a.c1 <= b.c2 + 1 && b.c1 <= a.c2 + 1) close++;
+        }
+      }
+      if (close) notes.push(`${close} pair(s) of boxes touch, overlap or have no blank row/column between them: ditaa 0.9 needs a gap (boxes sharing a wall get an extra box for that edge)`);
+      notes.push('ditaa 0.9 rounds every corner a little, left-aligns text, and draws a + on a line the same as the line');
+      return {
+        ...base,
+        sanitizedText: lines.map((l) => l.replace(/\s+$/, '')).join('\n'),
+        insertedRowsCount: base.insertedRowsCount + rowsAdded,
+        colorsMoved: moved,
+        whitesAdded: whites,
+        notes: [...base.notes, ...notes]
       };
     }
 
@@ -1361,7 +1476,7 @@
       const isColor = /^c/.test(tag);
       const conflictRe = isColor
         ? /\bc(?:BLU|GRE|YEL|RED|PNK|BLK)\b|\bc#[0-9a-fA-F]{6}\b|\bc[0-9A-F]{3}\b/g
-        : tag === '{*}' ? null : /\{(?:s|d|io|mo|o|c)\}/g;
+        : tag === '{*}' ? null : /\{(?:s|d|io|mo|tr|o|c)\}/g;
       // Replacing a tag keeps its position: try the run that held the old tag first.
       let preferred = -1;
       let preferredAt = 0;
@@ -3587,7 +3702,7 @@
             const hWall = r === bx.r1 || r === bx.r2;
             if (corner || hWall === horiz(d)) return null; // only straight across a wall
           }
-          return { cost: 8, cross: true };
+          return { cost: 20, cross: true }; // (ditaa 0.9 draws a gap either side of the wall)
         }
         // Crossing another line: the '+' joins all four ways, so never right next to a wall
         // (it would look attached to that box)
@@ -3596,8 +3711,12 @@
         if (ro === 'wire-v' && (ch === '|' || ch === ':') && horiz(d) && !wallBeside(1, 0)) return { cost: 25, cross: true };
         return null;
       };
-      // Prefer open space: cells right next to a box cost a little more
+      // Separate lanes (ditaa 0.9 draws lines that hug a wall or another line badly): a cell
+      // right next to a box, or running beside a parallel line, costs more
       const nearWall = (r, c) => DIRS.some(([dr, dc]) => !isEnd(r + dr, c + dc) && role(r + dr, c + dc) === 'box-border');
+      const besideLine = (r, c, d) => (horiz(d)
+        ? [role(r - 1, c), role(r + 1, c)].includes('wire-h')
+        : [role(r, c - 1), role(r, c + 1)].includes('wire-v'));
 
       // A turn is drawn '+', which joins all four neighbours: it must not touch a wall other
       // than the two endpoints, or the line would look attached to that box.
@@ -3685,7 +3804,7 @@
           const nk = key(nr, nc, nd);
           // the cell before the arrowhead is its shaft: straight on into it, not a corner or crossing
           if (withHead && goals.has(nk) && (nd !== d || here)) continue;
-          const ncost = cost + e.cost + (nd !== d ? TURN : 0) + (nearWall(nr, nc) ? 2 : 0);
+          const ncost = cost + e.cost + (nd !== d ? TURN : 0) + (nearWall(nr, nc) ? 4 : 0) + (besideLine(nr, nc, nd) ? 4 : 0);
           if (ncost < (dist.has(nk) ? dist.get(nk) : Infinity)) {
             dist.set(nk, ncost);
             prev.set(nk, k);

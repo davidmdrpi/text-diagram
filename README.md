@@ -57,6 +57,12 @@ the cell clicked (even past the end of a line), and paste writes over the text a
 Nothing is auto-fitted in overwrite mode, even with *Fit* on: Enter is a plain line break and
 typing over a selection is plain replacement.
 
+In both modes, clicking in blank space (past the end of a line, or on an empty line) puts the caret
+right there, shown as a thin bar: what you type or paste starts at that spot, with spaces filled
+in up to it, so a box pasted at the far right of new empty lines stays at the far right. Pasting,
+typing, undo, inserts and connections keep the view where it is (it only scrolls if the caret
+would be out of sight), so in a large diagram you don't lose your place.
+
 **Block selection** is on by default (`▭ Block` at the bottom right): a drag selects a
 rectangle, not runs of lines. Shift+Arrows grow a rectangle from the caret, Shift+Home / Shift+End
 reach the diagram's left edge / past its right edge, and Shift+click extends. Dragging past an edge
@@ -183,7 +189,9 @@ dashes are filled in, a `v` that isn't under `|` or `:` gets one, `{*}` becomes 
 wall, `c#RRGGBB` the nearest `cRGB`, and a legend macro box shows its text when it fits (its
 `# [X] = ...` line is then dropped), and characters in text that ditaa would draw get printable
 look-alikes (see *Text* below). The export window lists every change, and what can't be carried
-over: a macro that doesn't fit, and legend lines (ditaa prints them as text).
+over: a macro that doesn't fit, and legend lines (ditaa prints them as text). A switch at the top
+of the window picks **ditaa 0.10** (also right for 0.11) or **ditaa 0.9**; see
+[ditaa 0.9](#ditaa-09-the-2009-ditaajar) below.
 
 ## Syntax
 
@@ -197,7 +205,7 @@ what you'll get. In particular:
 - `>`, `<` and `^` are arrowheads wherever they are, even in text; `v` (or `V`) is an arrowhead only
   with `|` or `:` right above it, so a lone `v` between two boxes is just a letter;
 - colors are `cRGB` (upper-case hex) and `cRED cGRE cBLU cYEL cPNK cBLK`; tags `{c} {d} {s} {io}
-  {mo} {o}`.
+  {mo} {tr} {o}`.
 
 What the editor draws itself is written so that any ditaa reads it: dashed lines alternate `-=-=`,
 and an arrowhead always has a straight shaft.
@@ -208,7 +216,7 @@ inline-arrow example, or the `+^+` button, turns it on.
 
 - **Boxes**: `+--+` corners, `/--\` and `\--/` rounded corners; `=` or `:` in a wall makes it dashed
   (`{*}` too, an extension).
-- **Shapes**: `{c}` decision diamond, `{s}` storage, `{d}` document, `{io}` parallelogram, `{mo}` trapezoid, `{o}` pill.
+- **Shapes**: `{c}` decision diamond, `{s}` storage, `{d}` document, `{io}` parallelogram, `{mo}` manual operation (wide side up), `{tr}` trapezoid (narrow side up), `{o}` pill.
 - **Decision diamonds** (`{c}`, as in ditaa 0.9+, PlantUML and Asciidoctor Diagram): draw an ordinary box with
   `{c}` inside. Put `+` ports at the centre of each wall and they become the diamond's four vertices, so
   flowchart branches attach there; a wire hitting the wall anywhere else ends on the slanted edge. Give the
@@ -260,6 +268,43 @@ one character each, so nothing moves), in labels, notes and legend lines, and sa
 swapped. Where the preview draws one as a line or arrowhead, ditaa will too, so it's left as it is.
 If you'd rather choose the wording yourself, write around them (`client side`, `to` or `→`
 instead of `->`); any non-ASCII character is printed as it is.
+
+### ditaa 0.9 (the 2009 DITAA.JAR)
+
+0.9 reads lines, dashes and arrowheads like 0.10 (one `=` or `:` dashes a line: `--=--`, `|:|`), and
+all the shapes, `{tr}` included, and colors, including `cFFF`. It differs in how colors reach boxes
+and in a few drawing details. Picking **ditaa 0.9** in the Export ditaa window takes care of the
+colors and lists the rest:
+
+- **Colors fill every box around them.** A color tag colors the box it's in *and every box that
+  encloses it*, applied in reading order (top to bottom, left to right), so the last tag inside a
+  box wins: an untagged container takes the color of the last tag inside it, and a container keeps
+  its own color only if its tag comes after all of its children's. The 0.9 export moves each
+  container's tag to a row below its children (adding a row when there's no room) and gives an
+  untagged container with colored boxes inside a `cFFF`, so it stays white. A box nested in a
+  colored one, with no tag of its own, stays white.
+
+  ```
+  +----------------+        +----------------+
+  | A cRED         |        | A              |
+  |  +--------+    |   ->   |  +--------+    |
+  |  | B cBLU |    |        |  | B cBLU |    |
+  |  +--------+    |        |  +--------+    |
+  +----------------+        | cRED           |
+                            +----------------+
+  ```
+- **Special shapes only at the top level**: `{s}` `{d}` `{io}` `{c}` `{mo}` `{tr}` `{o}` inside another
+  box draw as plain boxes (noted by the export).
+- **Lines don't go through walls**: a line crossing a box wall comes out as line, gap, wall, gap,
+  line, so a nested box connects only to its siblings. The router avoids crossing walls when there's
+  another way, and the export counts the crossings left.
+- **Keep boxes apart**: boxes can't overlap, need a blank row or column between them, and two boxes
+  sharing a wall get an extra box drawn for that edge (noted by the export).
+- **Separate lanes**: routed lines with a `+` at each bend work; keep each route in its own lane, not
+  crossing another or running right beside another line or a wall. New connections are routed that
+  way (a cell next to a wall or next to a parallel line costs extra).
+- Good to know: an arrow can end at free text; every box is drawn slightly rounded (`+` and `/` `\`
+  corners look the same); text is left-aligned; a `+` on a straight line draws like the line.
 
 ## Layout
 
