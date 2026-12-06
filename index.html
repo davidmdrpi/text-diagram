@@ -116,16 +116,16 @@
         <button data-tag="cYEL" class="tag-btn w-4 h-4 rounded border border-slate-600 hover:ring-2 hover:ring-white/40 transition" style="background:#eab308" title="Toggle cYEL (yellow) on the selected box" aria-label="Toggle cYEL"></button>
         
         <div class="flex items-center gap-px p-px rounded bg-slate-950/70 border border-slate-800" title="Move the selected box (Alt+Arrow keys)">
-          <button id="shift-left" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border-slate-700" title="Move the selected box left (Alt+←). With a block selected (drag), move everything in it left">←</button>
-          <button id="shift-up" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border-slate-700" title="Move the selected box up (Alt+↑). With a block selected (drag), move everything in it up">↑</button>
-          <button id="shift-down" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border-slate-700" title="Move the selected box down (Alt+↓). With a block selected (drag), move everything in it down">↓</button>
-          <button id="shift-right" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border-slate-700" title="Move the selected box right (Alt+→). With a block selected (drag), move everything in it right">→</button>
+          <button id="shift-left" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border-slate-700" title="Move the selected box left (Alt+←). On a line (caret or a click on it, in the editor or the preview): move that part of the line left, keeping it connected. With a block selected (drag), move everything in it left">←</button>
+          <button id="shift-up" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border-slate-700" title="Move the selected box up (Alt+↑). On a line (caret or a click on it, in the editor or the preview): move that part of the line up, keeping it connected. With a block selected (drag), move everything in it up">↑</button>
+          <button id="shift-down" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border-slate-700" title="Move the selected box down (Alt+↓). On a line (caret or a click on it, in the editor or the preview): move that part of the line down, keeping it connected. With a block selected (drag), move everything in it down">↓</button>
+          <button id="shift-right" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white border-slate-700" title="Move the selected box right (Alt+→). On a line (caret or a click on it, in the editor or the preview): move that part of the line right, keeping it connected. With a block selected (drag), move everything in it right">→</button>
         </div>
         <div class="flex items-center gap-px p-px rounded bg-slate-950/70 border border-slate-800" title="Resize the selected box (Alt+Shift+Arrow keys)">
-          <button id="resize-wider" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white border-slate-700" title="Make the selected box wider (Alt+Shift+→)">+W</button>
-          <button id="resize-narrower" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white border-slate-700" title="Make the selected box narrower (Alt+Shift+←)">−W</button>
-          <button id="resize-taller" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white border-slate-700" title="Make the selected box taller (Alt+Shift+↓)">+H</button>
-          <button id="resize-shorter" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white border-slate-700" title="Make the selected box shorter (Alt+Shift+↑)">−H</button>
+          <button id="resize-wider" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white border-slate-700" title="Make the selected box wider (Alt+Shift+→): on the left side when the caret is on or near the left wall, else the right">+W</button>
+          <button id="resize-narrower" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white border-slate-700" title="Make the selected box narrower (Alt+Shift+←): on the left side when the caret is on or near the left wall, else the right">−W</button>
+          <button id="resize-taller" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white border-slate-700" title="Make the selected box taller (Alt+Shift+↓): at the top when the caret is on or near the top wall, else the bottom">+H</button>
+          <button id="resize-shorter" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-amber-600 text-slate-200 hover:text-white border-slate-700" title="Make the selected box shorter (Alt+Shift+↑): at the top when the caret is on or near the top wall, else the bottom">−H</button>
         </div>
         <div class="h-4 w-px bg-slate-700 mx-0.5"></div>
         <button id="btn-undo" class="text-[11px] leading-4 font-mono px-[3px] py-0.5 rounded border transition bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700" title="Undo (Ctrl+Z)">↶</button>
@@ -173,10 +173,15 @@
       <!-- Parser Feature Toggles & Zoom Controls Bar -->
       <div class="px-3 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap">
         <div class="flex items-center gap-3 flex-wrap text-xs">
-          <label class="flex items-center gap-1.5 cursor-pointer text-slate-300 hover:text-white" title="Off (the default): the preview reads plain ditaa, as Java ditaa 0.10 (and 0.9 / 0.11) will. On: it also reads this editor's extensions: arrows on a box's border (+--^--+), spaced dashed lines (= = = >), and arrowheads only where they join a line (so a > in text stays text). Export ditaa turns them into plain ditaa">
-            <input id="toggle-extensions" type="checkbox" class="rounded bg-slate-800 border-slate-700 text-indigo-500 focus:ring-0" />
-            <span>Extensions <code class="text-emerald-400">+--^--+</code></span>
-          </label>
+          <div class="flex items-center gap-1.5">
+            <span class="text-slate-400">ditaa</span>
+            <div id="ditaa-mode" role="radiogroup" aria-label="Which ditaa you're drawing for" class="flex rounded-md border border-slate-700 overflow-hidden font-mono">
+              <button data-mode="studio" role="radio" class="ditaa-mode-btn px-1.5 py-0.5 text-slate-300 hover:text-white" title="Studio: plain ditaa plus this editor's extensions (arrows on a box's border +--^--+, spaced dashes = = = >, a > in text stays text). Export ditaa turns them into plain ditaa">Studio</button>
+              <button data-mode="0.10" role="radio" class="ditaa-mode-btn px-1.5 py-0.5 text-slate-300 hover:text-white border-l border-slate-700" title="ditaa 0.10 (and 0.11), the default: the preview reads the text exactly as Java ditaa does">0.10</button>
+              <button data-mode="0.9" role="radio" class="ditaa-mode-btn px-1.5 py-0.5 text-slate-300 hover:text-white border-l border-slate-700" title="ditaa 0.9 (the 2009 DITAA.JAR): the preview draws what 0.9 draws (a color tag fills every box around it, later tags win; special shapes only at the top level; a line through a wall gets gaps; rounded corners, left-aligned text). New shapes keep a blank row/column from other boxes, connections avoid crossing walls and are written detached where they must">0.9</button>
+            </div>
+            <span id="ditaa-check" class="hidden text-amber-300 cursor-help whitespace-nowrap"></span>
+          </div>
 
           <div class="flex items-center gap-1.5">
             <span class="text-slate-400">4x4 Legend:</span>

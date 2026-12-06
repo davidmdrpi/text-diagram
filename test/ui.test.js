@@ -1027,24 +1027,37 @@ test('nothing is ever fetched from the network: loading, editing, importing, pre
   }
 });
 
-test('Extensions are off by default; the inline-arrow example and the +^+ button turn them on', { skip }, async () => {
+test('ditaa mode: 0.10 by default; the inline-arrow example and the +^+ button switch to Studio; 0.9 is remembered', { skip }, async () => {
   const { browser, page, errors } = await openPage();
   try {
-    assert.equal(await page.isChecked('#toggle-extensions'), false, 'plain ditaa by default');
+    const mode = () => page.getAttribute('.ditaa-mode-btn[aria-checked="true"]', 'data-mode');
+    assert.equal(await mode(), '0.10', 'plain ditaa 0.10 by default');
     // the default example is plain ditaa: every box is drawn
     const shown = () => page.locator('#svg-wrapper .ditaa-box').count();
     assert.equal(await shown(), 7);
     await page.selectOption('#preset-select', 'legacy_comparison');
-    assert.equal(await page.isChecked('#toggle-extensions'), true);
+    assert.equal(await mode(), 'studio');
     assert.equal(await shown(), 4);
-    await page.uncheck('#toggle-extensions');
-    assert.ok(await shown() < 4, 'without them, boxes with arrows on their borders are not boxes');
+    await page.click('.ditaa-mode-btn[data-mode="0.10"]');
+    assert.ok(await shown() < 4, 'without the extensions, boxes with arrows on their borders are not boxes');
     await page.selectOption('#preset-select', 'nested');
-    assert.equal(await page.isChecked('#toggle-extensions'), false);
+    assert.equal(await mode(), '0.10');
     const p = await cellXY(page, 4, 30);
     await page.mouse.click(p.x, p.y); // in App Service
     await page.click('#stamp-inline-up');
-    assert.equal(await page.isChecked('#toggle-extensions'), true);
+    assert.equal(await mode(), 'studio');
+    // 0.9: the preview draws what 0.9 draws, and the check lists what to look at
+    await page.click('.ditaa-mode-btn[data-mode="0.9"]');
+    assert.equal(await mode(), '0.9');
+    await page.waitForFunction(() => !document.getElementById('ditaa-check').classList.contains('hidden'));
+    assert.match(await page.textContent('#ditaa-check'), /^(⚠ \d+|✓)$/);
+    // the export window opens for the mode's ditaa
+    await page.click('#btn-legacy-modal');
+    assert.equal(await page.getAttribute('#btn-target-09', 'aria-pressed'), 'true');
+    await page.keyboard.press('Escape');
+    // remembered on reload
+    await page.reload();
+    assert.equal(await mode(), '0.9');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
@@ -1147,6 +1160,50 @@ test('regression (PR #16 review): a paste with lines of different lengths never 
     const v = await page.inputValue('#ascii-editor');
     assert.match(v, /KEEP/, v);
     assert.match(v, /123456/, v);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('lines can be selected like boxes (in the editor or the preview) and the arrow buttons move them; resize follows the caret\'s side', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    await page.evaluate(() => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = ['+-------+          +-------+', '| A     |          | B     |', '|       +--------->+       |', '|       |          |       |', '+-------+          +-------+'].join('\n');
+      ed.dispatchEvent(new Event('input'));
+    });
+    const lines = () => page.inputValue('#ascii-editor').then((v) => v.split('\n'));
+    // click on the line: it's selected (highlighted in the editor and the preview)
+    const p = await cellXY(page, 2, 12);
+    await page.mouse.click(p.x, p.y);
+    assert.ok(await page.locator('.line-sel').count() >= 10, 'the line is highlighted in the editor');
+    assert.equal(await page.locator('#svg-wrapper .line-selection').count(), 1, 'and in the preview');
+    await page.click('#shift-up');
+    assert.equal((await lines())[1], '| A     +--------->+ B     |', 'moved up, both ends sliding along the walls');
+    await page.keyboard.press('Alt+ArrowDown');
+    assert.equal((await lines())[2], '|       +--------->+       |', 'Alt+Arrow moves it too');
+    // select it from the preview: click right on the drawn line
+    const pos = await page.evaluate(() => {
+      const g = document.querySelector('#svg-wrapper svg > g');
+      const m = g.getScreenCTM();
+      const pt = new DOMPoint(12.5 * 10, 2.5 * 18).matrixTransform(m);
+      return { x: pt.x, y: pt.y };
+    });
+    await page.mouse.click(10, 10); // (somewhere else first)
+    await page.mouse.click(pos.x, pos.y);
+    assert.equal(await page.locator('#svg-wrapper .line-selection').count(), 1);
+    await page.click('#shift-down');
+    assert.equal((await lines())[3], '|       +--------->+       |');
+    // resize: caret on A's left wall → +W grows A to the left
+    const w = await cellXY(page, 1, 1);
+    await page.mouse.click(w.x, w.y);
+    await page.click('#resize-wider');
+    const ls = await lines();
+    assert.equal(ls[0].indexOf('+'), 0);
+    assert.match(ls[1], /^\|   A {5}\|/, 'the left wall moved out; the label stayed put');
+    assert.match(await page.textContent('#toast-indicator'), /left side/);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

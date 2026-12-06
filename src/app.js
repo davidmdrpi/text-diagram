@@ -152,7 +152,35 @@
   const toastEl = $('toast-indicator');
   const zoomLabel = $('zoom-label');
 
-  const toggleExtensions = $('toggle-extensions');
+  // Which ditaa the drawing is for: 'studio' (plain ditaa plus this editor's extensions),
+  // '0.10' (Java ditaa 0.10 / 0.11, the default) or '0.9' (the 2009 jar). It sets how the
+  // preview reads and draws the text, how new shapes and connections are placed, and the
+  // export's default.
+  let ditaaMode = '0.10';
+  try {
+    const m = localStorage.getItem('text-diagram.ditaamode');
+    if (m === 'studio' || m === '0.9') ditaaMode = m;
+  } catch (_) { /* no storage */ }
+  const modeButtons = [...document.querySelectorAll('.ditaa-mode-btn')];
+  function renderDitaaMode() {
+    for (const b of modeButtons) {
+      const on = b.dataset.mode === ditaaMode;
+      b.classList.toggle('bg-indigo-600', on);
+      b.classList.toggle('text-white', on);
+      b.setAttribute('aria-checked', String(on));
+    }
+  }
+  function setDitaaMode(m, note) {
+    if (m === ditaaMode) return;
+    ditaaMode = m;
+    try { localStorage.setItem('text-diagram.ditaamode', m); } catch (_) { /* no storage */ }
+    renderDitaaMode();
+    refresh();
+    if (note) showToast(note);
+  }
+  modeButtons.forEach((b) => b.addEventListener('click', () => setDitaaMode(b.dataset.mode,
+    b.dataset.mode === '0.9' ? 'ditaa 0.9: the preview shows what the 2009 jar draws' : null)));
+  const editOpts = () => (ditaaMode === '0.9' ? { dialect: '0.9' } : {});
   const selectLegendMode = $('select-legend-mode');
   const toggleShadows = $('toggle-shadows');
   const toggleGrid = $('toggle-grid');
@@ -169,7 +197,8 @@
 
   function makeParser() {
     return new DitaaParser({
-      extensions: toggleExtensions.checked,
+      extensions: ditaaMode === 'studio',
+      dialect: ditaaMode === '0.9' ? '0.9' : null,
       legendMode: selectLegendMode.value,
       showShadows: toggleShadows.checked,
       showGrid: toggleGrid.checked,
@@ -186,6 +215,44 @@
 
   function activeBox() {
     return activeBoxIndex !== -1 && lastAst ? lastAst.boxes[activeBoxIndex] : null;
+  }
+  // The caret a click on a box in the preview puts in it says nothing about a side
+  let previewCaret = null;
+  /**
+   * Which wall resizing moves: the left / top one when the caret is on or near it (within
+   * two cells, and nearer than the opposite wall), else the right / bottom one.
+   */
+  function resizeSide(box, horizontal) {
+    if (previewCaret && previewCaret.text === editor.value && previewCaret.idx === editor.selectionStart) return null;
+    const { r, c } = getCursorRC();
+    if (horizontal) return c <= box.c1 + 2 && c >= box.c1 - 2 && c - box.c1 < box.c2 - c ? 'left' : null;
+    return r <= box.r1 + 1 && r >= box.r1 - 2 && r - box.r1 < box.r2 - r ? 'top' : null;
+  }
+  const resizeAt = (t, box, dw, dh) => Grid2DEditor.resizeBoxSide(t, box, dw, dh, resizeSide(box, dw !== 0));
+
+  /**
+   * The line (connection) the caret is on, if any: it is selected, like a box, and the arrow
+   * buttons / Alt+Arrows move it. In insert mode the caret sits between two cells, so the
+   * cell before it counts too.
+   */
+  let lineCache = null;
+  function selectedLine() {
+    if (blockSel || !lastAst || editor.selectionStart !== editor.selectionEnd) return null;
+    const { r, c } = getCursorRC();
+    const wire = (y, x) => x >= 0 && ((lastAst.cellRole[y] && lastAst.cellRole[y][x]) || '').startsWith('wire');
+    const at = wire(r, c) ? { r, c } : !modes.overwrite && wire(r, c - 1) ? { r, c: c - 1 } : null;
+    if (!at) return null;
+    if (lineCache && lineCache.text === editor.value && lineCache.r === at.r && lineCache.c === at.c) return lineCache.line;
+    const t = Grid2DEditor.traceLine(editor.value, at.r, at.c);
+    lineCache = { text: editor.value, r: at.r, c: at.c, line: t && { r: at.r, c: at.c, cells: t.cells } };
+    return lineCache.line;
+  }
+  const lineKey = () => { const l = selectedLine(); return l ? `${l.r},${l.c}` : ''; };
+  /** Moves the selected line's run one step; the caret (and so the selection) moves with it. */
+  function moveSelectedLine(dr, dc) {
+    const l = selectedLine();
+    const res = Grid2DEditor.moveLine(editor.value, l.r, l.c, dr, dc);
+    applyGridOperationResult(res, `Moved the line ${({ '-1,0': '↑', '1,0': '↓', '0,-1': '←', '0,1': '→' })[`${dr},${dc}`]}`);
   }
 
   /*************************************************************************
@@ -362,13 +429,63 @@
   let paintedSelection = '';
   function paintSvg() {
     const sel = previewSelection();
-    paintedSelection = String(sel);
+    paintedSelection = String(sel) + '|' + lineKey();
     svgWrapper.innerHTML = makeParser().renderSVG(lastAst, sel);
+    paintLineSelection();
     applyZoom();
   }
   /** Repaints the preview only if the boxes shown selected changed (cheap to call while dragging). */
   function repaintSelectionIfChanged() {
-    if (lastAst && String(previewSelection()) !== paintedSelection) paintSvg();
+    if (lastAst && String(previewSelection()) + '|' + lineKey() !== paintedSelection) paintSvg();
+  }
+
+  /**
+   * In ditaa 0.9 mode, what the 2009 jar will draw differently is listed next to the mode
+   * switch as you draw (the export's notes), so it's fixed while drawing, not at the end.
+   */
+  const ditaaCheck = $('ditaa-check');
+  let checkTimer = null;
+  function scheduleDitaaCheck() {
+    clearTimeout(checkTimer);
+    if (ditaaMode !== '0.9') { ditaaCheck.classList.add('hidden'); return; }
+    checkTimer = setTimeout(() => {
+      let notes = [];
+      try {
+        notes = DitaaParser.exportDitaa09(editor.value).notes.filter((n) => !/rounds every corner|swapped for look-alikes/.test(n));
+        // colors the 0.9 rule changes (what the preview shows now)
+        const own = new DitaaParser().parse(editor.value).boxes;
+        const as09 = new DitaaParser({ dialect: '0.9' }).parse(editor.value).boxes;
+        const changed = as09.filter((b, i) => own[i] && (b.colorKey || b.customHex) !== (own[i].colorKey || own[i].customHex)).length;
+        if (changed) notes.unshift(`${changed} box(es) take a color from a tag inside them (0.9: the last tag inside a box wins). Put a container's tag below its children, or let Export ditaa move it`);
+      } catch (_) { /* (a check, never in the way) */ }
+      ditaaCheck.textContent = notes.length ? `⚠ ${notes.length}` : '✓';
+      ditaaCheck.title = notes.length ? notes.join('\n') : 'Nothing that ditaa 0.9 draws differently (Export ditaa still reorders color tags for it)';
+      ditaaCheck.classList.toggle('text-amber-300', notes.length > 0);
+      ditaaCheck.classList.toggle('text-emerald-400', !notes.length);
+      ditaaCheck.classList.remove('hidden');
+    }, 300);
+  }
+
+  /** The selected line, outlined in the preview (over its cells, like a box's selection). */
+  function paintLineSelection() {
+    const l = selectedLine();
+    const g = svgWrapper.querySelector('svg > g');
+    if (!l || !g) return;
+    const p = makeParser();
+    const NS = 'http://www.w3.org/2000/svg';
+    const sel = document.createElementNS(NS, 'g');
+    sel.setAttribute('class', 'line-selection');
+    sel.setAttribute('pointer-events', 'none');
+    for (const cell of l.cells) {
+      const rc = document.createElementNS(NS, 'rect');
+      rc.setAttribute('x', cell.c * p.cellW);
+      rc.setAttribute('y', cell.r * p.cellH);
+      rc.setAttribute('width', p.cellW);
+      rc.setAttribute('height', p.cellH);
+      rc.setAttribute('fill', 'rgba(56,189,248,0.35)');
+      sel.appendChild(rc);
+    }
+    g.appendChild(sel);
   }
 
   /** Re-parses the text, refreshes the selection and status bar, and repaints. */
@@ -381,6 +498,7 @@
     lastAst = makeParser().parse(editor.value);
     updateActiveBoxUI();
     paintSvg();
+    scheduleDitaaCheck();
     updateCursorPos();
     paintOverlay();
   }
@@ -493,6 +611,10 @@
 
     // Alt+Arrows shift the active box, Alt+Shift+Arrows resize it
     if (e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+      if (!e.shiftKey && selectedLine()) {
+        e.preventDefault();
+        return moveSelectedLine(...({ ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] })[e.key]);
+      }
       const box = activeBox();
       if (!box) return;
       e.preventDefault();
@@ -500,10 +622,10 @@
       const t = editor.value;
       const ops = e.shiftKey
         ? {
-            ArrowRight: [() => G.resizeBox(t, box, 2, 0), 'Expanded width +2'],
-            ArrowLeft: [() => G.resizeBox(t, box, -2, 0), 'Shrank width -2'],
-            ArrowDown: [() => G.resizeBox(t, box, 0, 1), 'Expanded height +1'],
-            ArrowUp: [() => G.resizeBox(t, box, 0, -1), 'Shrank height -1']
+            ArrowRight: [() => resizeAt(t, box, 2, 0), 'Expanded width +2'],
+            ArrowLeft: [() => resizeAt(t, box, -2, 0), 'Shrank width -2'],
+            ArrowDown: [() => resizeAt(t, box, 0, 1), 'Expanded height +1'],
+            ArrowUp: [() => resizeAt(t, box, 0, -1), 'Shrank height -1']
           }
         : {
             ArrowRight: [() => G.shiftBoxWithElasticWires(t, box, 0, 1), 'Shifted Box →'],
@@ -532,19 +654,46 @@
   presetSelect.addEventListener('change', (e) => {
     const key = e.target.value;
     // the inline-arrow example is written with an extension: show it the way it's meant
-    if (key === 'legacy_comparison' && !toggleExtensions.checked) {
-      toggleExtensions.checked = true;
-      showToast('Extensions turned on: this example uses arrows on box borders');
-    }
     if (PRESETS[key]) setEditorText(PRESETS[key]);
+    if (key === 'legacy_comparison' && ditaaMode !== 'studio') {
+      setDitaaMode('studio', 'Studio mode: this example uses arrows on box borders (an extension)');
+    }
   });
 
-  [toggleExtensions, selectLegendMode, toggleShadows, toggleGrid, toggleLightCanvas].forEach((el) => {
+  [selectLegendMode, toggleShadows, toggleGrid, toggleLightCanvas].forEach((el) => {
     el.addEventListener('change', refresh);
   });
 
+  /** A click on (or right next to) a line in the preview selects that line. */
+  function selectLineAtPreviewPoint(ev) {
+    const g = svgWrapper.querySelector('svg > g');
+    if (!g || !lastAst || !g.getScreenCTM()) return false;
+    const pt = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(g.getScreenCTM().inverse());
+    const p = makeParser();
+    const x = pt.x / p.cellW, y = pt.y / p.cellH;
+    const wire = (r, c) => ((lastAst.cellRole[r] && lastAst.cellRole[r][c]) || '').startsWith('wire');
+    // the nearest line cell within half a cell of the click
+    let best = null;
+    for (let r = Math.floor(y) - 1; r <= Math.floor(y) + 1; r++) {
+      for (let c = Math.floor(x) - 1; c <= Math.floor(x) + 1; c++) {
+        if (r < 0 || c < 0 || !wire(r, c)) continue;
+        const d = Math.max(Math.abs(c + 0.5 - x), Math.abs(r + 0.5 - y) * p.cellW / p.cellH);
+        if (d <= 1 && (!best || d < best.d)) best = { r, c, d };
+      }
+    }
+    if (!best) return false;
+    const idx = Grid2DEditor.getIndexFromRowCol(editor.value, best.r, best.c);
+    editor.focus({ preventScroll: true });
+    editor.selectionStart = editor.selectionEnd = idx;
+    virtualCursor = { text: editor.value, idx, r: best.r, c: best.c };
+    onCaretMove();
+    showToast('Line selected: the arrow buttons (or Alt+Arrows) move it, staying connected');
+    return true;
+  }
+
   // Click a box in the preview to select it (delegated: survives every repaint)
   svgWrapper.addEventListener('click', (ev) => {
+    if (selectLineAtPreviewPoint(ev)) return;
     const gEl = ev.target.closest('.ditaa-box');
     if (!gEl || !lastAst) return;
     const idx = parseInt(gEl.getAttribute('data-box-index'), 10);
@@ -557,6 +706,7 @@
     editor.focus({ preventScroll: true });
     editor.selectionStart = editor.selectionEnd = charIdx;
     virtualCursor = { text: editor.value, idx: charIdx, r, c };
+    previewCaret = { text: editor.value, idx: charIdx };
     onCaretMove();
     showToast(`Selected box #${idx + 1} — use Shift/Size buttons or Alt+Arrows`);
   });
@@ -606,7 +756,7 @@
 
   $('stamp-inline-up').addEventListener('click', () => {
     // an extension, not plain ditaa: show it as it's meant (Export ditaa converts it)
-    if (!toggleExtensions.checked) { toggleExtensions.checked = true; refresh(); }
+    if (ditaaMode !== 'studio') setDitaaMode('studio', 'Studio mode: arrows on a box\u2019s border are an extension');
     const box = activeBox();
     if (box) {
       applyGridOperationResult(Grid2DEditor.addInlineUpArrow(editor.value, box), 'Added inline ^ on bottom border');
@@ -639,13 +789,15 @@
     fn(box);
   };
   // With a block selected, the arrows move the block's characters (see moveSelectedBlock)
-  const shift = (dr, dc, label) => () => (blockSel ? moveSelectedBlock(dr, dc) : requireBox((box) => {
+  const shift = (dr, dc, label) => () => (blockSel ? moveSelectedBlock(dr, dc) : selectedLine() ? moveSelectedLine(dr, dc) : requireBox((box) => {
     const res = Grid2DEditor.shiftBoxWithElasticWires(editor.value, box, dr, dc);
     caretMovesWithBox(res, dr, dc);
     applyGridOperationResult(res, label);
   })());
-  const resize = (dw, dh, label) => requireBox((box) =>
-    applyGridOperationResult(Grid2DEditor.resizeBox(editor.value, box, dw, dh), label));
+  const resize = (dw, dh, label) => requireBox((box) => {
+    const side = resizeSide(box, dw !== 0);
+    applyGridOperationResult(Grid2DEditor.resizeBoxSide(editor.value, box, dw, dh, side), side ? `${label} (${side} side)` : label);
+  });
 
   $('shift-left').addEventListener('click', shift(0, -1, 'Shifted Box Left ←'));
   $('shift-right').addEventListener('click', shift(0, 1, 'Shifted Box Right →'));
@@ -902,14 +1054,14 @@
 
   // which ditaa the export is for: 0.10 (and 0.11) or 0.9 (the 2009 DITAA.JAR)
   let exportTarget = '0.10';
-  try { if (localStorage.getItem('text-diagram.exporttarget') === '0.9') exportTarget = '0.9'; } catch (_) { /* no storage */ }
   document.querySelectorAll('.export-target').forEach((b) => b.addEventListener('click', () => {
     exportTarget = b.dataset.target;
-    try { localStorage.setItem('text-diagram.exporttarget', exportTarget); } catch (_) { /* no storage */ }
-    openModal();
+    openModal(true);
   }));
 
-  function openModal() {
+  function openModal(fromSwitch) {
+    // (the export is for the ditaa you're drawing for, unless switched here)
+    if (fromSwitch !== true) exportTarget = ditaaMode === '0.9' ? '0.9' : '0.10';
     document.querySelectorAll('.export-target').forEach((b) => {
       const on = b.dataset.target === exportTarget;
       b.classList.toggle('bg-amber-500/25', on);
@@ -941,7 +1093,7 @@
     legacyModal.classList.remove('flex');
   }
 
-  $('btn-legacy-modal').addEventListener('click', openModal);
+  $('btn-legacy-modal').addEventListener('click', () => openModal());
   $('btn-close-modal').addEventListener('click', closeModal);
   legacyModal.addEventListener('click', (e) => {
     if (e.target === legacyModal) closeModal();
@@ -1137,7 +1289,7 @@
    * the pending connection, so the user is never stuck in it.
    */
   function connectPendingAt(cell) {
-    const res = Grid2DEditor.connectTo(editor.value, conn.pending, cell.r, cell.c, { dashed: conn.dashed, arrow: conn.arrow });
+    const res = Grid2DEditor.connectTo(editor.value, conn.pending, cell.r, cell.c, { dashed: conn.dashed, arrow: conn.arrow, ...editOpts() });
     setPending(null);
     if (res.error) res.error += ' (connection cancelled)';
     applyGridOperationResult(res, res.note ? `Connected (${res.note})` : 'Connected');
@@ -1183,7 +1335,7 @@
       ctxMenu.appendChild(menuHeader('Insert here'));
       for (const [kind, label] of KINDS.slice(0, 3)) {
         ctxMenu.appendChild(menuItem(label, () => {
-          applyGridOperationResult(Grid2DEditor.insertShapeAt(editor.value, cell.r, cell.c, kind), `Added ${label.toLowerCase()} — type its label`);
+          applyGridOperationResult(Grid2DEditor.insertShapeAt(editor.value, cell.r, cell.c, kind, editOpts()), `Added ${label.toLowerCase()} — type its label`);
         }));
       }
       if (Grid2DEditor.connectionTarget(text, cell.r, cell.c)) addConnectionItems(cell);
@@ -1338,7 +1490,8 @@
     const showVirtual = !modes.overwrite && document.activeElement === editor && !blockSel && caretInBlankSpace();
     // Leave the page alone when there's nothing to draw: changing it during a mouse drag
     // would cancel the browser's own text selection
-    if (!blockSel && !showCaret && !showVirtual && !moveDrag) {
+    const line = selectedLine();
+    if (!blockSel && !showCaret && !showVirtual && !moveDrag && !line) {
       if (overlay.firstChild) overlay.textContent = '';
       return;
     }
@@ -1358,6 +1511,7 @@
       const b = blockSel;
       rect(b.r1, b.c1, b.r2, b.c2, 'background:rgba(99,102,241,.32);outline:1px dashed rgba(165,180,252,.9)', 'block-sel');
     }
+    if (line) for (const p of line.cells) rect(p.r, p.c, p.r, p.c, 'background:rgba(56,189,248,.28)', 'line-sel');
     if (moveDrag && (moveDrag.dr || moveDrag.dc)) {
       // Where the dragged block will land, showing its text
       const b = moveDrag.block, { dr, dc } = moveDrag;
@@ -1774,6 +1928,7 @@
     return false;
   }
   renderModeToggles();
+  renderDitaaMode();
   applySplit();
 
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
