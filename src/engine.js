@@ -1596,7 +1596,88 @@
      */
     static shiftBoxWithElasticWires(rawText, box, dr, dc) {
       // A move is a plain text operation: the user is always right (Undo is there)
-      return this.shiftBoxUnchecked(rawText, box, dr, dc);
+      if (!box) return null;
+      // Connection points are sticky: lines on the walls the box slides along (its sides when
+      // it moves up or down, top and bottom when it moves sideways) follow it. Lines along the
+      // move just stretch or shrink (shiftBoxUnchecked does that).
+      const before = this.textLines(rawText);
+      const get = (y, x) => (y < 0 || x < 0 ? ' ' : (before[y] || '')[x] || ' ');
+      const attached = [];
+      const vertical = dr !== 0;
+      if (vertical) {
+        for (let r = box.r1 + 1; r < box.r2; r++) {
+          if ('-=<>+*'.includes(get(r, box.c1 - 1)) && get(r, box.c1 - 1) !== ' ') attached.push({ r, c: box.c1 - 1, wall: { r, c: box.c1 } });
+          if ('-=<>+*'.includes(get(r, box.c2 + 1)) && get(r, box.c2 + 1) !== ' ') attached.push({ r, c: box.c2 + 1, wall: { r, c: box.c2 } });
+        }
+      } else {
+        for (let c = box.c1 + 1; c < box.c2; c++) {
+          if ('|:^vV+*'.includes(get(box.r1 - 1, c)) && get(box.r1 - 1, c) !== ' ') attached.push({ r: box.r1 - 1, c, wall: { r: box.r1, c } });
+          if ('|:^vV+*'.includes(get(box.r2 + 1, c)) && get(box.r2 + 1, c) !== ' ') attached.push({ r: box.r2 + 1, c, wall: { r: box.r2, c } });
+        }
+      }
+      // Lines ahead of the move get shorter: never so short that one disappears, or an
+      // arrowhead loses its shaft (move the other box, or delete the line, first)
+      const lead = dr > 0 ? box.r2 : dr < 0 ? box.r1 : dc > 0 ? box.c2 : box.c1;
+      const straightCh = vertical ? '|:' : '-=';
+      for (let k = (vertical ? box.c1 : box.r1) + 1; k < (vertical ? box.c2 : box.r2); k++) {
+        let y = vertical ? lead + dr : k, x = vertical ? k : lead + dc;
+        let n = 0;
+        // (an arrowhead right at the wall points into the box: its shaft is beyond it)
+        const headFirst = (vertical ? (dr > 0 ? '^' : 'vV') : (dc > 0 ? '<' : '>')).includes(get(y, x)) && get(y, x) !== ' ';
+        if (headFirst) { y += dr; x += dc; }
+        while (straightCh.includes(get(y, x)) && get(y, x) !== ' ') { n++; y += dr; x += dc; }
+        const end = get(y, x);
+        const runsIn = headFirst || n > 0 || ((vertical ? '^vV' : '<>').includes(end) && end !== ' ');
+        if (runsIn && n < 2) return { error: 'Can’t move closer: the line on that side would get too short (move the other end, or delete the line, first)' };
+      }
+      // (only real lines: the cell next to the wall is part of a line that runs into it)
+      const lines = attached.filter((a) => {
+        const t = this.traceLine(rawText, a.r, a.c);
+        return t && t.ends.some((e) => e.kind === 'wall' && e.r === a.wall.r && e.c === a.wall.c);
+      });
+      const res = this.shiftBoxUnchecked(rawText, box, dr, dc);
+      if (!res || res.error || !lines.length) return res;
+      let text = res.text;
+      let stuck = 0;
+      for (const a of lines) {
+        const moved = this.moveLine(text, a.r, a.c, dr, dc);
+        if (!moved.error) { text = moved.text; continue; }
+        const rerouted = this.rerouteLine(text, a.r, a.c, { r: a.wall.r + dr, c: a.wall.c + dc });
+        if (rerouted && !rerouted.error) text = rerouted.text;
+        else stuck++;
+      }
+      return {
+        ...res,
+        text,
+        msg: stuck ? `${stuck} line(s) couldn't follow the box: reconnect them with a connection, or by hand` : undefined
+      };
+    }
+
+    /**
+     * Redraws the line through (r, c) from the wall point `port` (where its end at a moved
+     * box now is) to its other end, routed afresh, in the same style (dashed, arrowheads).
+     */
+    static rerouteLine(rawText, r, c, port) {
+      const t = this.traceLine(rawText, r, c);
+      if (!t) return null;
+      const P = t.cells;
+      // which end was at the moved box: the one nearest (r, c)'s side of the line
+      const iOurs = P.findIndex((p) => p.r === r && p.c === c) <= P.length / 2 ? 0 : 1;
+      const other = t.ends[1 - iOurs];
+      const otherCell = other.kind === 'wall' || other.kind === 'join' ? { r: other.r, c: other.c } : iOurs === 0 ? P[P.length - 1] : P[0];
+      const HEADS = '<>^vV';
+      const headOurs = HEADS.includes((iOurs === 0 ? P[0] : P[P.length - 1]).ch);
+      const headOther = HEADS.includes((iOurs === 0 ? P[P.length - 1] : P[0]).ch);
+      const dashed = P.some((p) => !p.cross && !p.wall && '=:'.includes(p.ch));
+      const del = this.deleteLine(rawText, r, c);
+      if (!del || del.error) return null;
+      // a free end goes back as a free end; '+' points stay where they are
+      const [a, b, arrow] = headOurs && headOther ? [otherCell, port, 'both']
+        : headOurs ? [otherCell, port, true]
+          : headOther ? [port, otherCell, true]
+            : [otherCell, port, false];
+      const res = this.connectPorts(del.text, a, b, { dashed, arrow });
+      return res && !res.error ? res : null;
     }
 
     static shiftBoxUnchecked(rawText, box, dr, dc) {

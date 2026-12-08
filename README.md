@@ -70,6 +70,13 @@ connected:
   wall, fold the line back on itself, put a bend against a wall or leave an arrowhead without its
   shaft is refused with a message saying why.
 
+**Moving boxes keeps their connections:** when the arrow buttons or `Alt+Arrows` move a box,
+every line attached to it stays attached. Lines on the walls it slides along move with it,
+their other ends sliding along the far wall. When that wall runs out, the line is rerouted
+(with a bend), keeping its arrowheads and dashes. Lines on the walls in front of and behind
+the box get shorter or longer. A move that would leave an arrow without its shaft is refused
+with a message instead of detaching anything. For a custom layout, edit the text by hand.
+
 **Boxes inside boxes** grow into the empty space inside the box around them (typing, Enter,
 +W/+H): the outer box never resizes on its own. If there isn't enough room you're told so;
 make the outer box bigger first.

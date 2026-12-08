@@ -1408,13 +1408,21 @@ test('moving boxes in the examples keeps every connection (typed ASCII arrows ar
     return p.connections(ast).map((ids) => ids.map((i) => nm(ast.boxes[i])).sort().join(' – ')).sort();
   };
   for (const [preset, key, dr, dc] of [['arch', 'Q', 1, 0], ['arch', 'Q', 0, 1], ['arch', 'D', 0, 1],
-    ['arch', 'Session Cache', 0, -1], ['flowchart', 'Process', 1, 0], ['flowchart', 'Show error', 0, 1]]) {
+    ['arch', 'Session Cache', 0, -1], ['flowchart', 'Read input', 0, 1], ['flowchart', 'Show error', 0, 1]]) {
     const t = PRESETS[preset];
     const b = parse(t).boxes.find((x) => nm(x) === key);
     const res = Grid2DEditor.shiftBoxWithElasticWires(t, b, dr, dc);
     assert.ok(!res.error, `${preset} ${key}: ${res.error}`);
     assert.deepEqual(byName(res.text), byName(t), `${preset}: move ${key}`);
   }
+  // Process down: the arrow below would lose its shaft (plain ditaa: no arrow), so it's refused;
+  // up is fine: the arrow above keeps a one-cell shaft and the line below grows
+  const t = PRESETS.flowchart;
+  const proc = () => parse(t).boxes.find((x) => nm(x) === 'Process');
+  assert.match(Grid2DEditor.shiftBoxWithElasticWires(t, proc(), 1, 0).error, /too short/);
+  const up = Grid2DEditor.shiftBoxWithElasticWires(t, proc(), -1, 0);
+  assert.ok(!up.error, up.error);
+  assert.deepEqual(byName(up.text), byName(t));
 });
 
 /* ---------------- Boxes inside boxes resize into empty space only ---------------- */
@@ -2615,4 +2623,41 @@ test('moving a line that joins another at a T: the join (* or +) slides along th
   // the dot can't slide off the end of the line it joins
   let u = '+--+  +--+\n|A +*-+ B|\n+--+| +--+\n    |\n    v';
   assert.match(Grid2DEditor.moveLine(u, 3, 4, 0, -1).error, /leave the line it joins|touch/);
+});
+
+test('moving a box keeps the lines on its other walls attached (connection points are sticky)', () => {
+  const t = [
+    '+--------+                  /--------\\',
+    '| A      +----------------->| B      |',
+    '|        |                  |        |',
+    '+---+----+                  \\--------/',
+    '    |',
+    '    |',
+    '    |',
+    '    v',
+    '+---+----+',
+    '| C      |',
+    '+--------+'
+  ].join('\n');
+  const P = new DitaaParser(LENIENT);
+  const conns = (x) => { const a = P.parse(x); return P.connections(a).map((ids) => ids.map((i) => a.boxes[i].lines[0]).sort().join('-')).sort(); };
+  const A = () => P.parse(text).boxes.find((b) => b.lines[0] === 'A');
+  // down: the line to B moves down with A, its end sliding along B's wall
+  let text = t;
+  let res = Grid2DEditor.shiftBoxWithElasticWires(text, A(), 1, 0);
+  assert.ok(!res.error, res.error);
+  text = res.text;
+  assert.equal(text.split('\n')[2], '| A      +----------------->|        |');
+  assert.equal(text.split('\n')[1], '+--------+                  | B      |', 'no + left where it was');
+  assert.deepEqual(conns(text), conns(t));
+  // down again: B's wall ends there, so the line is routed afresh (with a bend), still A to B
+  res = Grid2DEditor.shiftBoxWithElasticWires(text, A(), 1, 0);
+  assert.ok(!res.error, res.error);
+  assert.deepEqual(conns(res.text), conns(t));
+  // and again: the arrow down to C would lose its shaft, so it's refused
+  assert.match(Grid2DEditor.shiftBoxWithElasticWires(res.text, P.parse(res.text).boxes.find((b) => b.lines[0] === 'A'), 1, 0).error, /too short/);
+  // sideways: a line on the bottom wall follows too
+  const side = Grid2DEditor.shiftBoxWithElasticWires(t, P.parse(t).boxes.find((b) => b.lines[0] === 'C'), 0, 1);
+  assert.ok(!side.error, side.error);
+  assert.deepEqual(conns(side.text), conns(t));
 });
