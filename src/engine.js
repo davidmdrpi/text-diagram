@@ -1635,22 +1635,83 @@
         const t = this.traceLine(rawText, a.r, a.c);
         return t && t.ends.some((e) => e.kind === 'wall' && e.r === a.wall.r && e.c === a.wall.c);
       });
+      // other boxes: the box can't go over one (or the wall of the one around it)
+      let touches = false;
+      {
+        const nb0 = { r1: box.r1 + dr, c1: box.c1 + dc, r2: box.r2 + dr, c2: box.c2 + dc };
+        const meet = (a, b, m) => a.r1 - m <= b.r2 && b.r1 - m <= a.r2 && a.c1 - m <= b.c2 && b.c1 - m <= a.c2;
+        const inside = (a, b) => a.r1 >= b.r1 && a.c1 >= b.c1 && a.r2 <= b.r2 && a.c2 <= b.c2;
+        for (const ob of new DitaaParser({ extensions: true }).parse(rawText).boxes) {
+          if (inside(ob, box)) continue; // (itself, and the boxes inside it, move with it)
+          if (inside(box, ob)) {
+            if (!(nb0.r1 > ob.r1 && nb0.c1 > ob.c1 && nb0.r2 < ob.r2 && nb0.c2 < ob.c2)) return { error: 'Can’t move the box there: it would run into the box around it (make that one bigger first)' };
+            continue;
+          }
+          if (meet(box, ob, 0)) continue; // (already sharing a wall: e.g. boxes drawn touching)
+          if (meet(nb0, ob, 0)) return { error: 'Can’t move the box there: another box is in the way' };
+          if (meet(nb0, ob, 1) && !meet(box, ob, 1)) touches = true;
+        }
+      }
+      // the leading ones first, so each one's new place is clear when it moves
+      const ahead = (a) => (dr ? a.r * dr : a.c * dc);
+      lines.sort((a, b) => ahead(b) - ahead(a));
       const res = this.shiftBoxUnchecked(rawText, box, dr, dc);
-      if (!res || res.error || !lines.length) return res;
+      if (!res || res.error) return res;
+      const nb = { r1: box.r1 + dr, c1: box.c1 + dc, r2: box.r2 + dr, c2: box.c2 + dc };
       let text = res.text;
-      let stuck = 0;
       for (const a of lines) {
-        const moved = this.moveLine(text, a.r, a.c, dr, dc);
+        // (the box's wall already has the line's '+' one step on: the line's end goes with it)
+        const moved = this.moveLine(text, a.r, a.c, dr, dc, { anchor: { ...a.wall, box: nb } });
         if (!moved.error) { text = moved.text; continue; }
         const rerouted = this.rerouteLine(text, a.r, a.c, { r: a.wall.r + dr, c: a.wall.c + dc });
-        if (rerouted && !rerouted.error) text = rerouted.text;
-        else stuck++;
+        if (rerouted && !rerouted.error) { text = rerouted.text; continue; }
+        return { error: 'Can’t move the box there: a line on its side can’t follow it (make room, or edit the text)' };
       }
-      return {
-        ...res,
-        text,
-        msg: stuck ? `${stuck} line(s) couldn't follow the box: reconnect them with a connection, or by hand` : undefined
+      // every line must still end where it did: on the same point of the moved box, the same
+      // wall of any other box, or the line it joins. Anything else (a line cut, or left with
+      // a loose end) and nothing moves.
+      // (and walls that come to touch make a box more: they've joined)
+      const count = (x) => new DitaaParser({ extensions: true }).parse(x).boxes.length;
+      const joined = count(text) > count(rawText);
+      if (joined || this.lineEnds(text, nb) !== this.lineEnds(rawText, box)) {
+        return { error: touches || joined ? 'Can’t move the box there: it would touch another box, and their walls would join'
+          : 'Can’t move the box there: a line would be cut, left loose or joined to another (move the line first, or edit the text)' };
+      }
+      return { ...res, text };
+    }
+
+    /**
+     * Every line in the drawing, by what its two ends are on: a wall (which box, which side;
+     * for boxes inside `moved`, the exact point relative to it), a line it joins, or nothing,
+     * plus which boxes each network of lines connects. Two drawings with the same result have
+     * the same connections, ends at the same places on the moved box.
+     */
+    static lineEnds(rawText, moved) {
+      const P = new DitaaParser({ extensions: true });
+      const ast = P.parse(rawText);
+      const ctx = { ast, lines: this.textLines(rawText) };
+      const inMoved = (b) => b.r1 >= moved.r1 && b.c1 >= moved.c1 && b.r2 <= moved.r2 && b.c2 <= moved.c2;
+      const key = (b) => (inMoved(b)
+        ? `M${b.r1 - moved.r1},${b.c1 - moved.c1},${b.r2 - moved.r1},${b.c2 - moved.c1}`
+        : `B${b.r1},${b.c1},${b.r2},${b.c2}`);
+      const endKey = (e) => {
+        if (e.kind !== 'wall') return e.kind;
+        const b = e.box;
+        if (!b) return 'wall';
+        const side = e.c === b.c1 ? 'L' : e.c === b.c2 ? 'R' : e.r === b.r1 ? 'T' : 'B';
+        return inMoved(b) ? `${key(b)}${side}@${e.r - moved.r1},${e.c - moved.c1}` : `${key(b)}${side}`;
       };
+      const seen = new Set();
+      const out = [];
+      ast.cellRole.forEach((row, r) => (row || []).forEach((ro, c) => {
+        if (!ro || !ro.startsWith('wire') || seen.has(`${r},${c}`)) return;
+        const t = this.traceLine(rawText, r, c, ctx);
+        if (!t) return;
+        for (const p of t.cells) seen.add(`${p.r},${p.c}`);
+        out.push(t.ends.map(endKey).sort().join(' ~ '));
+      }));
+      const nets = P.connections(ast).map((ids) => ids.map((i) => key(ast.boxes[i])).sort().join(' ~ '));
+      return [...out.sort(), '--', ...nets.sort()].join('\n');
     }
 
     /**
@@ -1707,6 +1768,20 @@
         const bCh = chAt(box.r2 + 1, c);
         if (isVertWire(bCh)) botAttachments.push({ c, arrowOrWire: bCh, filler: bCh === ':' || chAt(box.r2 + 2, c) === ':' ? ':' : '|' });
       }
+
+      // lines in front of the box get one cell shorter: one that was dashed stays dashed
+      const front = dc === 1 ? rightAttachments.map((a) => ({ r: a.r, c: box.c2 + 1 }))
+        : dc === -1 ? leftAttachments.map((a) => ({ r: a.r, c: box.c1 - 1 }))
+          : dr === 1 ? botAttachments.map((a) => ({ r: box.r2 + 1, c: a.c }))
+            : dr === -1 ? topAttachments.map((a) => ({ r: box.r1 - 1, c: a.c })) : [];
+      const [straight, dash, inHeads] = dr ? ['|:', ':', dr > 0 ? '^' : 'vV'] : ['-=', '=', dc > 0 ? '<' : '>'];
+      const runCells = (y, x) => {
+        if (inHeads.includes(chAt(y, x))) { y += dr; x += dc; }
+        const cells = [];
+        for (; chAt(y, x) !== ' ' && straight.includes(chAt(y, x)); y += dr, x += dc) cells.push([y, x]);
+        return cells;
+      };
+      const wasDashed = front.map((p) => runCells(p.r, p.c).some(([y, x]) => chAt(y, x) === dash));
 
       const boxH = box.r2 - box.r1 + 1;
       const boxW = box.c2 - box.c1 + 1;
@@ -1774,6 +1849,11 @@
           if (att.arrowOrWire === 'v' && nr1 - 1 >= 0) grid[nr1 - 1][att.c] = 'v';
         }
       }
+      front.forEach((p, i) => {
+        if (!wasDashed[i]) return;
+        const run = runCells(p.r + dr, p.c + dc);
+        if (run.length && !run.some(([y, x]) => chAt(y, x) === dash)) grid[run[0][0]][run[0][1]] = dash;
+      });
 
 
       return {
@@ -3737,9 +3817,9 @@
      * T). Crossings (another line, or a container's wall) are part of it. Null when (r, c)
      * isn't on a line, or is where lines meet.
      */
-    static traceLine(rawText, r, c) {
-      const ast = new DitaaParser({ extensions: true }).parse(rawText);
-      const lines = this.textLines(rawText);
+    static traceLine(rawText, r, c, ctx = null) {
+      const ast = ctx ? ctx.ast : new DitaaParser({ extensions: true }).parse(rawText);
+      const lines = ctx ? ctx.lines : this.textLines(rawText);
       const get = (y, x) => (y < 0 || x < 0 ? ' ' : (lines[y] || '')[x] || ' ');
       const role = (y, x) => (y < 0 || x < 0 ? 'empty' : (ast.cellRole[y] && ast.cellRole[y][x]) || 'empty');
       const isWire = (y, x) => role(y, x).startsWith('wire');
@@ -3767,7 +3847,9 @@
           if (role(ny, nx) === 'box-border') {
             // (touching a box's corner isn't being attached to it: the line just ends there)
             if (isCorner(ny, nx)) return { cells, end: { kind: 'free' } };
-            if (!'-=|:+'.includes(ch)) return { cells, end: { kind: 'blocked' } };
+            // (an arrowhead set in the wall, pointing into the box, is a connection point too)
+            const inlineHead = (d === 2 ? 'vV' : '^><'[[0, 1, 3].indexOf(d)]).includes(ch);
+            if (!'-=|:+'.includes(ch) && !inlineHead) return { cells, end: { kind: 'blocked' } };
             const by = ny + DIRS[d][0], bx = nx + DIRS[d][1];
             const box = boxAt(ny, nx);
             // through a container's wall: the line goes on inside (or out)
@@ -3806,7 +3888,7 @@
       const cells = [...a.cells.reverse(), { r, c, ch: ch0 }, ...b.cells];
       // (a line that closes on itself isn't a connection)
       if (new Set(cells.map((p) => `${p.r},${p.c}`)).size !== cells.length) return null;
-      return { cells, ends: [a.end, b.end] };
+      return { cells, ends: [a.end, b.end], ast };
     }
 
     /**
@@ -3818,9 +3900,18 @@
      * The line keeps its style (dashed, arrowheads, '+' connection points).
      * Returns { text, cursorR, cursorC } or { error }.
      */
-    static moveLine(rawText, r, c, dr, dc) {
+    static moveLine(rawText, r, c, dr, dc, opts = {}) {
       const t = this.traceLine(rawText, r, c);
       if (!t) return { error: 'Put the caret on a line (not where lines meet) to move it' };
+      // (a box move: the end next to opts.anchor is on the moved box, whose wall already has
+      // its '+' one step on: that end goes with it, and the wall at the anchor is left alone)
+      if (opts.anchor) {
+        const A = opts.anchor;
+        const near = (p) => Math.abs(p.r - A.r) + Math.abs(p.c - A.c) === 1;
+        const i = near(t.cells[0]) ? 0 : near(t.cells[t.cells.length - 1]) ? 1 : -1;
+        if (i < 0) return { error: 'The line isn’t on the box' };
+        t.ends[i] = { kind: 'wall', r: A.r, c: A.c, box: A.box, ch: null, anchored: true };
+      }
       if (t.ends.some((e) => e.kind === 'join' && e.hostH === null)) return { error: 'This line joins another line at its bend: move or delete that one first' };
       if (t.ends.some((e) => e.kind === 'blocked')) return { error: 'This line ends on a box corner: it can’t be moved' };
       const P = t.cells;
@@ -3873,6 +3964,7 @@
       const srcAt = (y, x) => (y < 0 || x < 0 ? ' ' : (src[y] || '')[x] || ' ');
       if (k === 0 && ports[0]) ports[0] = { r: ports[0].r + dr, c: ports[0].c + dc };
       if (k === segs - 1 && ports[1]) ports[1] = { r: ports[1].r + dr, c: ports[1].c + dc };
+      if ([e0, e1].some((e, i) => e.anchored && ports[i].r === e.r && ports[i].c === e.c)) return { error: 'The line’s end can’t go with the box this way' };
       for (const [i, e] of [[0, e0], [1, e1]]) {
         if (!ports[i] || (ports[i].r === e.r && ports[i].c === e.c)) continue;
         const p = ports[i];
@@ -3882,7 +3974,7 @@
           }
           continue;
         }
-        const b = e.box;
+        const b = e.anchored ? opts.anchor.box : e.box;
         const onWall = ((p.r === b.r1 || p.r === b.r2) && p.c > b.c1 && p.c < b.c2) || ((p.c === b.c1 || p.c === b.c2) && p.r > b.r1 && p.r < b.r2);
         if (!onWall) return { error: 'The line can’t move further: its end would leave the box’s wall' };
       }
@@ -3917,20 +4009,28 @@
       const dashed = P.some((p) => !p.cross && !p.wall && '=:'.includes(p.ch));
       const HEADS = '<>^vV';
       const headAt = [HEADS.includes(P[0].ch), HEADS.includes(P[n - 1].ch)];
+      // each cell keeps the character it had (where it was, or where the moved run was)
+      const oldCh = new Map(P.filter((p) => !p.cross && !p.wall).map((p) => [`${p.r},${p.c}`, p.ch]));
+      const keepCh = (y, x, h) => {
+        for (const ch of [oldCh.get(`${y},${x}`), oldCh.get(`${y - dr},${x - dc}`)]) if (ch && (h ? '-=' : '|:').includes(ch)) return ch;
+        return h ? '-' : '|';
+      };
       P.forEach((p, i) => {
         // a crossing / wall crossing: our line ran the other way through it
         const ours = n > 1 ? horiz(dirOf(P[i === 0 ? 0 : i - 1], P[i === 0 ? 1 : i])) : segH(0);
         g[p.r][p.c] = p.cross || p.wall ? wallOrLine(p.r, p.c, ours) : ' ';
       });
       const portCh = [e0, e1].map((e) => (fixedEnd(e) ? e.ch : null));
+      const role0 = (y, x) => (y < 0 || x < 0 ? 'empty' : (t.ast.cellRole[y] && t.ast.cellRole[y][x]) || 'empty');
       [e0, e1].forEach((e, i) => {
-        if (!fixedEnd(e) || !'+*'.includes(e.ch) || !ports[i] || (ports[i].r === e.r && ports[i].c === e.c)) return;
+        if (e.anchored || !fixedEnd(e) || !'+*^v<>V'.includes(e.ch) || !ports[i] || (ports[i].r === e.r && ports[i].c === e.c)) return;
         // a '+' (or '*') point the line left becomes plain wall (or line) again, unless another
         // line still runs into it from the other side (text there, e.g. a label inside the
         // box, doesn't count)
         const vertical = e.kind === 'join' ? !e.hostH : e.c === e.box.c1 || e.c === e.box.c2;
-        const other = vertical ? [at(e.r, e.c - 1), at(e.r, e.c + 1)] : [at(e.r - 1, e.c), at(e.r + 1, e.c)];
-        const runsIn = (ch) => ch !== ' ' && (vertical ? '-=<>+*' : '|:^vV+*').includes(ch);
+        // (a line, by its role: a label's 'V' or '>' next to the wall isn't one)
+        const other = vertical ? [[e.r, e.c - 1], [e.r, e.c + 1]] : [[e.r - 1, e.c], [e.r + 1, e.c]];
+        const runsIn = ([y, x]) => at(y, x) !== ' ' && (vertical ? '-=<>+*' : '|:^vV+*').includes(at(y, x)) && role0(y, x).startsWith('wire');
         if (!other.some(runsIn)) g[e.r][e.c] = wallOrLine(e.r, e.c, vertical);
       });
       // draw the new route
@@ -3950,7 +4050,7 @@
         const ch = at(p.r, p.c), ro = role(p.r, p.c);
         const bend = inD !== outD;
         let out;
-        if (ch === ' ') out = bend ? '+' : this.lineChar(horiz(inD), dashed, i);
+        if (ch === ' ') out = bend ? '+' : keepCh(p.r, p.c, horiz(inD));
         else if (!bend && ro === 'wire-h' && '-='.includes(ch) && !horiz(inD)) out = '+';
         else if (!bend && ro === 'wire-v' && '|:'.includes(ch) && horiz(inD)) out = '+';
         else if (!bend && ro === 'box-border' && '-=|:'.includes(ch) && (('-='.includes(ch)) !== horiz(inD))) {
@@ -3962,6 +4062,11 @@
         if (bend && touchesLine(p.r, p.c)) return { error: 'The line can’t move there: a bend would touch another line' };
         draw.push([p.r, p.c, out, inD, outD]);
       }
+      // (still dashed: the one '=' or ':' may have gone with a run that shrank)
+      if (dashed && !draw.some(([, , ch]) => '=:'.includes(ch))) {
+        const d = draw.find(([, , ch]) => '-|'.includes(ch));
+        if (d) d[2] = d[2] === '-' ? '=' : ':';
+      }
       for (const [y, x, ch] of draw) g[y][x] = ch;
       // arrowheads stay on their ends, with a straight shaft
       if (headAt[0] && m > 0) {
@@ -3972,7 +4077,7 @@
         if (m > 1 && draw[m - 2][2] === '+') return { error: 'The line can’t move further: no room for the arrowhead’s shaft' };
         g[cells[m - 1].r][cells[m - 1].c] = HEAD[draw[m - 1][4]];
       }
-      ports.forEach((p, i) => { if (p && '+*'.includes(portCh[i]) && portCh[i]) g[p.r][p.c] = portCh[i]; });
+      ports.forEach((p, i) => { if (p && portCh[i] && '+*^v<>V'.includes(portCh[i])) g[p.r][p.c] = portCh[i]; });
       this.normalizeWidth(state);
       // the caret moves with the run it was on
       const moved = onSeg(k) ? { r: r + dr, c: c + dc } : (() => { const a = nv[k], b = nv[Math.min(k + 1, nv.length - 1)]; return { r: Math.round((a.r + b.r) / 2), c: Math.round((a.c + b.c) / 2) }; })();

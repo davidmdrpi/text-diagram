@@ -74,8 +74,14 @@ connected:
 every line attached to it stays attached. Lines on the walls it slides along move with it,
 their other ends sliding along the far wall. When that wall runs out, the line is rerouted
 (with a bend), keeping its arrowheads and dashes. Lines on the walls in front of and behind
-the box get shorter or longer. A move that would leave an arrow without its shaft is refused
-with a message instead of detaching anything. For a custom layout, edit the text by hand.
+the box get shorter or longer (a dashed one stays dashed). An arrowhead set in the wall
+(`+---^---+`) counts as a connection point too.
+
+Before a move is kept, every line is checked: each end must still be on the same point of the
+moved box, the same wall of any other box, or the line it joins. A move that would cut a line,
+leave one loose, join it to another line, leave an arrow without its shaft, put the box over
+another one or make two boxes' walls touch is refused with a message saying why. Nothing
+moves in that case. For a custom layout, edit the text by hand.
 
 **Boxes inside boxes** grow into the empty space inside the box around them (typing, Enter,
 +W/+H): the outer box never resizes on its own. If there isn't enough room you're told so;
