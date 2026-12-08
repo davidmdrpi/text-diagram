@@ -60,7 +60,10 @@ connected:
 - a straight line between two boxes moves sideways with both its ends, which slide along the
   walls (as far as the walls go);
 - on a line with bends, the run (straight part) under the caret moves sideways; the runs on either
-  side grow or shrink to follow, and an end on a wall slides along that wall. Asked to move a run
+  side grow or shrink to follow, and an end on a wall slides along that wall. An end that joins
+  another line at a T (a `*` dot or `+`) slides along that line the same way. The `+` an end
+  leaves behind becomes plain wall (or line) again; a free end that comes to touch a box's wall
+  is connected to it. Asked to move a run
   along its own length, the run next to it on that side moves instead (so ← on a left-right run
   moves the run at its left end);
 - the line keeps its style (dashed, arrowheads, `+` connection points); a move that would leave a

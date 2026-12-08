@@ -2564,3 +2564,55 @@ test('regression (PR #17 review): resizing from the top works on . \' rounded bo
   assert.deepEqual(r.text.split('\n'), ['.---.', '| B |', "'---'", '.-----.', '|     |', '|  A  |', "'-----'"]);
   assert.deepEqual(P.parse(r.text).boxes.map((b) => b.lines[0]).sort(), ['A', 'B']);
 });
+
+test('moving a line: the connection point it leaves becomes wall again, even with a label under it', () => {
+  let t = [
+    '+---------+',
+    '|  A      |',
+    '+----+----+',
+    '     |',
+    '     v',
+    '+----+------------+',
+    '|  Document Shape |',
+    '+-----------------+'
+  ].join('\n');
+  let r = 3, c = 5;
+  for (let i = 0; i < 3; i++) {
+    const res = Grid2DEditor.moveLine(t, r, c, 0, 1);
+    assert.ok(!res.error, res.error);
+    t = res.text; r = res.cursorR; c = res.cursorC;
+  }
+  const ls = t.split('\n');
+  assert.equal(ls[2], '+-------+-+', 'A\'s bottom wall: one point, where the line is');
+  assert.equal(ls[5], '+-------+---------+', 'the Document\'s top wall too (the label under it is not a line)');
+});
+
+test('moving a line that joins another at a T: the join (* or +) slides along that line', () => {
+  let t = [
+    '+------+                 +------+',
+    '| A    +-------*-------->| B    |',
+    '+------+       |         +------+',
+    '               |',
+    '               |',
+    '               +--------->',
+    '                          /------\\',
+    '                          | C    |',
+    '                          \\------/'
+  ].join('\n');
+  // the run under the dot, right: the dot slides along A -> B
+  let res = Grid2DEditor.moveLine(t, 3, 15, 0, 1);
+  assert.equal(res.text.split('\n')[1], '| A    +--------*------->| B    |');
+  assert.equal(res.text.split('\n')[3], '                |');
+  // the free arrow, down twice: past C's corner (not attached there) onto its wall
+  t = res.text;
+  let r = 5, c = 20;
+  for (let i = 0; i < 2; i++) {
+    res = Grid2DEditor.moveLine(t, r, c, 1, 0);
+    assert.ok(!res.error, res.error);
+    t = res.text; r = res.cursorR; c = res.cursorC;
+  }
+  assert.equal(t.split('\n')[7], '                +-------->| C    |');
+  // the dot can't slide off the end of the line it joins
+  let u = '+--+  +--+\n|A +*-+ B|\n+--+| +--+\n    |\n    v';
+  assert.match(Grid2DEditor.moveLine(u, 3, 4, 0, -1).error, /leave the line it joins|touch/);
+});
