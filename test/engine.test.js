@@ -2777,3 +2777,59 @@ test('a box moved to touch another one is refused with that reason', () => {
   const A = parse(t).boxes.find((b) => b.lines[0] === 'A');
   assert.match(Grid2DEditor.shiftBoxWithElasticWires(t, A, 1, 0).error, /touch another box/);
 });
+
+/* ---------------- A box around the whole drawing grows any way; lines push their labels ---------------- */
+
+test('a box around the drawing (with a legend below) grows from the left, the top and both other sides', () => {
+  const t = [
+    '/--------------\\',
+    '|  +---+       |',
+    '|  | A +--->   |',
+    '|  +---+       |',
+    '\\--------------/',
+    '',
+    '',
+    '# Legend',
+    '# A = thing'
+  ].join('\n');
+  const big = () => parse(text).boxes.find((b) => b.r1 === 0 && b.c1 === 0);
+  let text = t;
+  for (const [dw, dh, side] of [[2, 0, 'left'], [2, 0, 'left'], [0, 1, 'top'], [2, 0, null], [0, 1, null]]) {
+    const res = Grid2DEditor.resizeBoxSide(text, big(), dw, dh, side);
+    assert.ok(!res.error, `${side}: ${res.error}`);
+    text = res.text;
+  }
+  const ls = text.split('\n');
+  assert.equal(ls[0], '/--------------------\\');
+  assert.equal(ls[3], '|      | A +--->     |', 'four columns more on the left, two on the right');
+  assert.deepEqual(ls.slice(-2), ['# Legend', '# A = thing'], 'the legend is kept');
+});
+
+test('a line moving sideways pushes the label beside it along (keeping a space), until there is no room', () => {
+  const t = [
+    '+---------------+',
+    '|  A            |',
+    '+--+------------+',
+    '   :',
+    '   |  label   |',
+    '   v          |',
+    '+--+-----------+-+',
+    '|  B             |',
+    '+----------------+'
+  ].join('\n');
+  let x = t;
+  const rows = [];
+  for (let i = 0; i < 6; i++) {
+    const res = Grid2DEditor.moveLine(x, 4, 3 + i, 0, 1);
+    if (res.error) { rows.push(res.error); break; }
+    x = res.text;
+    rows.push(x.split('\n')[4]);
+  }
+  assert.deepEqual(rows, [
+    '    | label   |',
+    '     | label  |',
+    '      | label |',
+    '       |label |',
+    'The line can’t move there: “label” is in the way'
+  ]);
+});

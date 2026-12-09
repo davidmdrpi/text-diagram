@@ -51,7 +51,8 @@ the side you point at**: with the caret on or near a box's left wall (within two
 it than the right one) +W / −W move the left wall, out or in; near the top wall +H / −H move the
 top wall. Anywhere else they move the right / bottom wall as before. The caret stays by the wall
 that moved, so pressing again keeps going on that side. When there's no room at the left (or top)
-edge, the rest of the drawing moves over to make it.
+edge, the rest of the drawing moves over to make it. This works for a box drawn around the
+whole drawing too, with or without a legend below it, so it can grow in all four directions.
 
 **Moving lines:** a line (connection) is selected like a box: put the caret on it, or click it in
 the preview (it's highlighted in both). The arrow buttons and `Alt+Arrows` then move it, keeping it
@@ -68,7 +69,10 @@ connected:
   moves the run at its left end);
 - the line keeps its style (dashed, arrowheads, `+` connection points); a move that would leave a
   wall, fold the line back on itself, put a bend against a wall or leave an arrowhead without its
-  shaft is refused with a message saying why.
+  shaft is refused with a message saying why;
+- a label in the line's way, or right beside a line moving sideways, is pushed along with it
+  (keeping a space on both sides) while there's room; after that the move is refused, naming
+  the text in the way.
 
 **Moving boxes keeps their connections:** when the arrow buttons or `Alt+Arrows` move a box,
 every line attached to it stays attached. Lines on the walls it slides along move with it,

@@ -1665,7 +1665,8 @@
         if (!moved.error) { text = moved.text; continue; }
         const rerouted = this.rerouteLine(text, a.r, a.c, { r: a.wall.r + dr, c: a.wall.c + dc });
         if (rerouted && !rerouted.error) { text = rerouted.text; continue; }
-        return { error: 'Can’t move the box there: a line on its side can’t follow it (make room, or edit the text)' };
+        const why = (moved.error || '').replace(/^The line can’t move (there|further|that way)(: )?/, '');
+        return { error: `Can’t move the box there: a line on its side can’t follow it${why ? ` (${why})` : ''}: make room, or edit the text` };
       }
       // every line must still end where it did: on the same point of the moved box, the same
       // wall of any other box, or the line it joins. Anything else (a line cut, or left with
@@ -2387,6 +2388,8 @@
         const res = this.resizeBox(flipped.join('\n'), fbox, dw, dh);
         if (!res || res.error) return res;
         const out = res.text.split('\n');
+        // (blank lines at the end, where the legend was left out, may come back trimmed)
+        while (out.length < lines.length && !lines.slice(out.length).some((l, i) => !keep[out.length + i] && l.trim())) out.push('');
         if (out.length !== lines.length) return sideError;
         const W2 = Math.max(W, ...out.map((l, i) => (keep[i] ? 0 : l.length)));
         let back = out.map((l, i) => (keep[i] ? null : flip(l, W2)));
@@ -4033,6 +4036,35 @@
         const runsIn = ([y, x]) => at(y, x) !== ' ' && (vertical ? '-=<>+*' : '|:^vV+*').includes(at(y, x)) && role0(y, x).startsWith('wire');
         if (!other.some(runsIn)) g[e.r][e.c] = wallOrLine(e.r, e.c, vertical);
       });
+      // a label in the line's way moves out of it (a label beside a line moving sideways
+      // keeps a space from it), if there's room: words on one row, single spaces between
+      const newCells = new Set(cells.map((p) => `${p.r},${p.c}`));
+      const isText = (y, x) => at(y, x) !== ' ' && !role0(y, x).startsWith('wire') && role0(y, x) !== 'box-border';
+      const pushed = new Set();
+      const pushLabel = (y, x) => {
+        let a = x, b = x;
+        while (isText(y, a - 1) || (at(y, a - 1) === ' ' && isText(y, a - 2))) a--;
+        while (isText(y, b + 1) || (at(y, b + 1) === ' ' && isText(y, b + 2))) b++;
+        if (pushed.has(`${y},${a}`)) return;
+        const free = (yy, xx) => yy >= 0 && xx >= 0 && at(yy, xx) === ' ' && !newCells.has(`${yy},${xx}`);
+        if (dc) {
+          const nx = dc > 0 ? b + 1 : a - 1;
+          // (and it doesn't come to touch whatever is beyond it)
+          if (!free(y, nx) || (nx + dc >= 0 && at(y, nx + dc) !== ' ')) return;
+          if (dc > 0) { for (let k = b; k >= a; k--) g[y][k + 1] = g[y][k]; g[y][a] = ' '; }
+          else { for (let k = a; k <= b; k++) g[y][k - 1] = g[y][k]; g[y][b] = ' '; }
+          pushed.add(`${y},${a + dc}`);
+        } else {
+          for (let k = a; k <= b; k++) if (!free(y + dr, k)) return;
+          for (let k = a; k <= b; k++) { g[y + dr][k] = g[y][k]; g[y][k] = ' '; }
+          pushed.add(`${y + dr},${a}`);
+        }
+      };
+      cells.forEach((p, i) => {
+        if (isText(p.r, p.c)) pushLabel(p.r, p.c);
+        const upDown = [cells[i - 1], cells[i + 1]].some((q) => q && q.c === p.c);
+        if (dc && upDown && isText(p.r, p.c + dc)) pushLabel(p.r, p.c + dc);
+      });
       // draw the new route
       const ast = new DitaaParser({ extensions: true }).parse(this.fromGridState(state));
       const role = (y, x) => (ast.cellRole[y] && ast.cellRole[y][x]) || 'empty';
@@ -4057,7 +4089,14 @@
           const b = ast.boxes.find((x) => this.portDirections([x], p.r, p.c).length);
           if (!b || !b.isContainer) return { error: 'The line can’t move there: a box is in the way' };
           out = '+';
-        } else return { error: `The line can’t move there: “${ch}” is in the way` };
+        } else {
+          // (the whole word, not just its first letter)
+          let a = p.c, b = p.c;
+          while (at(p.r, a - 1) !== ' ' && !role(p.r, a - 1).startsWith('wire')) a--;
+          while (at(p.r, b + 1) !== ' ' && !role(p.r, b + 1).startsWith('wire')) b++;
+          const word = g[p.r].slice(a, b + 1).join('');
+          return { error: `The line can’t move there: “${word}” is in the way` };
+        }
         if ((bend || out === '+') && touchesWall(p.r, p.c) && ro !== 'box-border') return { error: 'The line can’t move there: a bend or crossing would touch a box' };
         if (bend && touchesLine(p.r, p.c)) return { error: 'The line can’t move there: a bend would touch another line' };
         draw.push([p.r, p.c, out, inD, outD]);
