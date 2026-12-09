@@ -2868,3 +2868,77 @@ function DitaaParserConnections(x) {
   const a = P.parse(x);
   return P.connections(a).map((ids) => ids.map((i) => a.boxes[i].lines[0] || '?').sort().join('-')).sort();
 }
+
+/* ---------------- PR 19 review ---------------- */
+
+test('a pushed label never comes to touch another one (Foo next to Bar would read FooBar)', () => {
+  const down = ['------>', '  Foo', '     Bar'].join('\n');
+  assert.match(Grid2DEditor.moveLine(down, 0, 2, 1, 0).error, /“Foo” is in the way/);
+  const up = ['     Bar', '  Foo', '------>'].join('\n');
+  assert.match(Grid2DEditor.moveLine(up, 2, 2, -1, 0).error, /“Foo” is in the way/);
+  // with a space to spare, Foo moves down and stays its own label
+  const room = ['------>', '  Foo', '      Bar'].join('\n');
+  const res = Grid2DEditor.moveLine(room, 0, 2, 1, 0);
+  assert.ok(!res.error, res.error);
+  assert.deepEqual(res.text.split('\n'), ['', '------>', '  Foo Bar']);
+  const texts = parse(res.text).freeTexts.map((t) => t.text).sort();
+  assert.ok(!texts.includes('FooBar'), JSON.stringify(texts));
+});
+
+test('a nested box grows up into an arrow spelled V as well as v, keeping its spelling (and Vpn’s)', () => {
+  for (const H of ['V', 'v']) {
+    const t = ['+-----------------------+', '|                       |', '|  Vpn       |          |', '|            |          |',
+      '|            |          |', `|            ${H}          |`, '|       +----+----+     |', '|       |  Box    |     |',
+      '|       +---------+     |', '+-----------------------+'].join('\n');
+    const res = Grid2DEditor.resizeBoxSide(t, parse(t).boxes.find((b) => b.lines[0] === 'Box'), 0, 1, 'top');
+    assert.ok(!res.error, `${H}: ${res.error}`);
+    const ls = res.text.split('\n');
+    assert.deepEqual(ls.slice(2, 7), ['|  Vpn       |          |', '|            |          |', `|            ${H}          |`,
+      '|       +----+----+     |', '|       |         |     |'], H);
+  }
+});
+
+test('a nested decision diamond widens into an attached arrow, keeping its centre and both ends', () => {
+  const t = [
+    '+-----------------------------------+',
+    '|                                   |',
+    '|     +-------+-------+             |',
+    '|     |               |             |',
+    '|     +  Q? {c}       +<----+       |',
+    '|     |               |     |       |',
+    '|     +-------+-------+     |       |',
+    '|                           |       |',
+    '|        +------+           |       |',
+    '|        |  S   +-----------+       |',
+    '|        +------+                   |',
+    '+-----------------------------------+'
+  ].join('\n');
+  const q = (x) => parse(x).boxes.find((b) => b.shape === 'choice');
+  const res = Grid2DEditor.resizeBoxSide(t, q(t), 2, 0, null);
+  assert.ok(!res.error, res.error);
+  const b = q(res.text);
+  assert.deepEqual([b.c1, b.c2], [5, 23], 'one column out on each side');
+  assert.equal((b.c1 + b.c2) / 2, (q(t).c1 + q(t).c2) / 2, 'same centre');
+  const ls = res.text.split('\n');
+  assert.equal(ls[2][14], '+', 'top vertex on the centre');
+  assert.equal(ls[4].slice(23, 29), '+<---+', 'the arrow is one shorter and keeps its head');
+  assert.deepEqual(DitaaParserConnections(res.text), DitaaParserConnections(t));
+  // a line on the left wall gets shorter too; with one cell of shaft it can't, and says so
+  const withLeft = (row4) => [
+    '+-----------------------------------+',
+    '| |                                 |',
+    '| |   +-------+-------+             |',
+    '| |   |               |             |',
+    row4,
+    ...t.split('\n').slice(5)
+  ].join('\n');
+  const two = withLeft('| +-->+  Q? {c}       +<----+       |');
+  const resL = Grid2DEditor.resizeBoxSide(two, q(two), 2, 0, null);
+  assert.ok(!resL.error, resL.error);
+  assert.equal(resL.text.split('\n')[4], '| +->+   Q? {c}        +<---+       |');
+  assert.deepEqual(DitaaParserConnections(resL.text), DitaaParserConnections(two));
+  const one = withLeft('| +-->+  Q? {c}       +<----+       |').replace('| +-->+', '|  +->+')
+    .replace(/^\| \|  /gm, '|  | ').replace('| |                                 |', '|  |                                |');
+  assert.ok(q(one), one);
+  assert.match(Grid2DEditor.resizeBoxSide(one, q(one), 2, 0, null).error, /too short/, one);
+});

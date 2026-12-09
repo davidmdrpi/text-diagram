@@ -2409,8 +2409,10 @@
       lines = lines.slice(0, tail);
       if (lines.some((l) => DitaaParser.isLegendOrCommentLine(l))) return { error: 'Can’t resize from the top with # lines between the drawing’s lines: move the caret near the bottom wall instead' };
       // ('.' tops and "'" bottoms are rounded corners too: they trade places like / and \)
-      const SV = { '^': 'v', 'v': '^', '/': '\\', '\\': '/', '.': "'", "'": '.' };
-      const flipRows = (ls) => ls.slice().reverse().map((l) => l.split('').map((ch) => SV[ch] || ch).join(''));
+      const SV = { '^': 'v', 'v': '^', 'V': '^', '/': '\\', '\\': '/', '.': "'", "'": '.' };
+      // (an uppercase V is an arrowhead only on its own: the V of "Vpn" is a letter)
+      const word = (ch) => !!ch && /[A-Za-z0-9]/.test(ch);
+      const flipRows = (ls) => ls.slice().reverse().map((l) => l.split('').map((ch, i) => (ch === 'V' && (word(l[i - 1]) || word(l[i + 1])) ? ch : SV[ch] || ch)).join(''));
       const R = lines.length;
       const flipped = flipRows(lines);
       const fbox = parser.parse(flipped.join('\n')).boxes.find((b) => b.c1 === box.c1 && b.c2 === box.c2 && b.r1 === R - 1 - box.r2 && b.r2 === R - 1 - box.r1);
@@ -2424,6 +2426,16 @@
       let lead = 0;
       while (lead < R2 - R && !back[lead].trim()) lead++;
       back = back.slice(lead).map((l) => l.replace(/\s+$/, ''));
+      // ('V' came back as 'v': each column's down arrowheads get their own spelling back, in order)
+      if (lines.some((l) => l.includes('V'))) {
+        const heads = (ls, c) => ls.map((l, r) => [r, l[c]]).filter(([, ch]) => ch === 'v' || ch === 'V');
+        const W = Math.max(...lines.map((l) => l.length));
+        for (let c = 0; c < W; c++) {
+          const was = heads(lines, c), now = heads(back, c);
+          if (now.length !== was.length || !was.some(([, ch]) => ch === 'V')) continue;
+          now.forEach(([r], i) => { back[r] = back[r].slice(0, c) + was[i][1] + back[r].slice(c + 1); });
+        }
+      }
       const moved = parser.parse(res.text).boxes.find((b) => b.c1 === fbox.c1 && b.c2 === fbox.c2 && b.r1 === fbox.r1);
       const r1 = moved ? R2 - 1 - moved.r2 - lead : Math.max(0, R2 - 1 - res.cursorR - lead);
       return { text: back.concat(legend).join('\n'), cursorR: r1 + 1, cursorC: Math.floor((box.c1 + box.c2) / 2) };
@@ -2476,18 +2488,22 @@
       };
       const shrinkable = (cells) => cells.every(([r, c, wallRow]) => (wallRow ? '-='.includes(at(r, c)) : at(r, c) === ' '));
       /**
-       * The room for the right (bottom) wall to move k cells on: blank, or lines running
+       * The room for a wall (side: right, left, bottom, top) to move k cells out: blank, or lines running
        * straight out of that wall, which get k cells shorter (keeping an arrowhead, at least
        * one cell of shaft, and a dash if they were dashed). Returns a function that fixes those
        * lines up after the wall has moved, or null when there's no room.
        */
       let tooShort = false;
-      const roomBeyond = (b, k, vertical) => {
+      const roomBeyond = (b, k, side) => {
         const fixes = [];
+        const vertical = side === 'top' || side === 'bottom';
         const [i1, i2] = vertical ? [b.c1, b.c2] : [b.r1, b.r2];
-        const wall = vertical ? b.r2 : b.c2;
-        const cell = (i, j) => (vertical ? [wall + j, i] : [i, wall + j]); // j cells beyond the wall
-        const [straight, dash, head] = vertical ? ['|:', ':', '^'] : ['-=', '=', '<'];
+        const wall = { right: b.c2, left: b.c1, bottom: b.r2, top: b.r1 }[side];
+        const s = side === 'right' || side === 'bottom' ? 1 : -1;
+        const cell = (i, j) => (vertical ? [wall + s * j, i] : [i, wall + s * j]); // j cells beyond the wall
+        const [straight, dash] = vertical ? ['|:', ':'] : ['-=', '='];
+        // (arrowheads pointing into the box)
+        const heads = { right: '<', left: '>', bottom: '^', top: 'vV' }[side];
         for (let i = i1; i <= i2; i++) {
           let clear = true;
           for (let j = 1; j <= k; j++) if (at(...cell(i, j)) !== ' ') clear = false;
@@ -2495,7 +2511,8 @@
           // corners can't have a line: the wall there grows along the box's side
           if (i === i1 || i === i2) return null;
           let j = 1;
-          const hasHead = at(...cell(i, 1)) === head;
+          const head = at(...cell(i, 1));
+          const hasHead = heads.includes(head);
           if (hasHead) j++;
           const run = [];
           for (; straight.includes(at(...cell(i, j))) && at(...cell(i, j)) !== ' '; j++) run.push(j);
@@ -2513,12 +2530,17 @@
       const diamond = box.shape === 'choice';
       if (dw > 0) {
         if (diamond) {
-          if (!insideOuter(b.r1, b.c1 - 1, b.r2, b.c2 + 1) || !blank(b.r1, b.c1 - 1, b.r2, b.c1 - 1) || !blank(b.r1, b.c2 + 1, b.r2, b.c2 + 1)) return noRoom;
+          // (both walls move one cell: each has the room, or a line there gets shorter)
+          const fixR = insideOuter(b.r1, b.c1 - 1, b.r2, b.c2 + 1) && roomBeyond(b, 1, 'right');
+          const fixL = fixR && roomBeyond(b, 1, 'left');
+          if (!fixL) return tooShort ? lineTooShort : noRoom;
           moveWallCol(b, b.c2, b.c2 + 1);
           moveWallCol(b, b.c1, b.c1 - 1);
+          fixR();
+          fixL();
           b = { ...b, c1: b.c1 - 1, c2: b.c2 + 1 };
         } else {
-          const fix = insideOuter(b.r1, b.c2 + 1, b.r2, b.c2 + dw) && roomBeyond(b, dw, false);
+          const fix = insideOuter(b.r1, b.c2 + 1, b.r2, b.c2 + dw) && roomBeyond(b, dw, 'right');
           if (!fix) return tooShort ? lineTooShort : noRoom;
           moveWallCol(b, b.c2, b.c2 + dw);
           fix();
@@ -2544,12 +2566,16 @@
       }
       if (dh > 0) {
         if (diamond) {
-          if (!insideOuter(b.r1 - 1, b.c1, b.r2 + 1, b.c2) || !blank(b.r1 - 1, b.c1, b.r1 - 1, b.c2) || !blank(b.r2 + 1, b.c1, b.r2 + 1, b.c2)) return noRoom;
+          const fixB = insideOuter(b.r1 - 1, b.c1, b.r2 + 1, b.c2) && roomBeyond(b, 1, 'bottom');
+          const fixT = fixB && roomBeyond(b, 1, 'top');
+          if (!fixT) return tooShort ? lineTooShort : noRoom;
           moveWallRow(b, b.r2, b.r2 + 1);
           moveWallRow(b, b.r1, b.r1 - 1);
+          fixB();
+          fixT();
           b = { ...b, r1: b.r1 - 1, r2: b.r2 + 1 };
         } else {
-          const fix = insideOuter(b.r2 + 1, b.c1, b.r2 + dh, b.c2) && roomBeyond(b, dh, true);
+          const fix = insideOuter(b.r2 + 1, b.c1, b.r2 + dh, b.c2) && roomBeyond(b, dh, 'bottom');
           if (!fix) return tooShort ? lineTooShort : noRoom;
           moveWallRow(b, b.r2, b.r2 + dh);
           fix();
@@ -4098,6 +4124,8 @@
           pushed.add(`${y},${a + dc}`);
         } else {
           for (let k = a; k <= b; k++) if (!free(y + dr, k)) return;
+          // (nor touch text already on that row: "Foo" next to "Bar" would read "FooBar")
+          if ((a > 0 && at(y + dr, a - 1) !== ' ') || at(y + dr, b + 1) !== ' ') return;
           for (let k = a; k <= b; k++) { g[y + dr][k] = g[y][k]; g[y][k] = ' '; }
           pushed.add(`${y + dr},${a}`);
         }
