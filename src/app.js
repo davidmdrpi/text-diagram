@@ -218,19 +218,54 @@
   function activeBox() {
     return activeBoxIndex !== -1 && lastAst ? lastAst.boxes[activeBoxIndex] : null;
   }
-  // The caret a click on a box in the preview puts in it says nothing about a side
-  let previewCaret = null;
-  /**
-   * Which wall resizing moves: the left / top one when the caret is on or near it (within
-   * two cells, and nearer than the opposite wall), else the right / bottom one.
+  /*
+   * The selected wall of the selected box: the + / − buttons push it out (the box grows that
+   * way) or pull it in. It's the wall the caret is on (a corner: its left / right wall), or,
+   * with the caret inside the box, the nearest one; a click in the preview picks the wall
+   * nearest the click (wallSel, kept while the caret stays put, and after a resize).
    */
-  function resizeSide(box, horizontal) {
-    if (previewCaret && previewCaret.text === editor.value && previewCaret.idx === editor.selectionStart) return null;
+  let wallSel = null;
+  const OPPOSITE = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' };
+  function selectedWall() {
+    if (blockSel || !lastAst || editor.selectionStart !== editor.selectionEnd || selectedLine()) return null;
     const { r, c } = getCursorRC();
-    if (horizontal) return c <= box.c1 + 2 && c >= box.c1 - 2 && c - box.c1 < box.c2 - c ? 'left' : null;
-    return r <= box.r1 + 1 && r >= box.r1 - 2 && r - box.r1 < box.r2 - r ? 'top' : null;
+    // (insert mode: the caret just after a box's right wall is on that wall, unless it's in
+    // another box that isn't around that one)
+    if (!modes.overwrite) {
+      const onRight = lastAst.boxes.filter((b) => b.c2 === c - 1 && r >= b.r1 && r <= b.r2)
+        .sort((a, b) => (a.r2 - a.r1) * (a.c2 - a.c1) - (b.r2 - b.r1) * (b.c2 - b.c1))[0];
+      const box0 = activeBox();
+      const around = (o, b) => o.r1 <= b.r1 && o.c1 <= b.c1 && o.r2 >= b.r2 && o.c2 >= b.c2;
+      if (onRight && (!box0 || around(box0, onRight))) return { box: onRight, side: 'right' };
+    }
+    const box = activeBox();
+    if (!box) return null;
+    if (wallSel && wallSel.text === editor.value && wallSel.idx === editor.selectionStart) return { box, side: wallSel.side };
+    if (c === box.c1) return { box, side: 'left' };
+    if (c === box.c2) return { box, side: 'right' };
+    if (r === box.r1) return { box, side: 'top' };
+    if (r === box.r2) return { box, side: 'bottom' };
+    // (rows count double: a cell is about twice as tall as it is wide; a tie goes right, then down)
+    const d = { right: box.c2 - c, bottom: (box.r2 - r) * 2, left: c - box.c1, top: (r - box.r1) * 2 };
+    return { box, side: ['right', 'bottom', 'left', 'top'].reduce((a, k) => (d[k] < d[a] ? k : a)) };
   }
-  const resizeAt = (t, box, dw, dh) => Grid2DEditor.resizeBoxSide(t, box, dw, dh, resizeSide(box, dw !== 0));
+  const wallKey = () => { const w = selectedWall(); return w ? `${w.box.r1},${w.box.c1},${w.side}` : ''; };
+  /** Moves the selected wall out (grow) or in: two columns for a side wall, one row for top / bottom. */
+  function resizeWall(sel, grow) {
+    const { box, side } = sel;
+    const across = side === 'left' || side === 'right';
+    const dw = across ? (grow ? 2 : -2) : 0;
+    const dh = across ? 0 : grow ? 1 : -1;
+    const res = Grid2DEditor.resizeBoxSide(editor.value, box, dw, dh, side === 'left' || side === 'top' ? side : null);
+    const arrow = { left: '←', right: '→', top: '↑', bottom: '↓' }[side];
+    applyGridOperationResult(res, `${grow ? 'Grew' : 'Shrank'} the box: ${side} wall ${grow ? arrow : { left: '→', right: '←', top: '↓', bottom: '↑' }[side]}`);
+    // the same wall stays selected, so pressing again keeps going
+    if (res && !res.error) {
+      wallSel = { text: editor.value, idx: editor.selectionStart, side };
+      paintOverlay();
+      repaintSelectionIfChanged();
+    }
+  }
 
   /**
    * The line (connection) the caret is on, if any: it is selected, like a box, and the arrow
@@ -431,14 +466,14 @@
   let paintedSelection = '';
   function paintSvg() {
     const sel = previewSelection();
-    paintedSelection = String(sel) + '|' + lineKey();
+    paintedSelection = String(sel) + '|' + lineKey() + '|' + wallKey();
     svgWrapper.innerHTML = makeParser().renderSVG(lastAst, sel);
     paintLineSelection();
     applyZoom();
   }
   /** Repaints the preview only if the boxes shown selected changed (cheap to call while dragging). */
   function repaintSelectionIfChanged() {
-    if (lastAst && String(previewSelection()) + '|' + lineKey() !== paintedSelection) paintSvg();
+    if (lastAst && String(previewSelection()) + '|' + lineKey() + '|' + wallKey() !== paintedSelection) paintSvg();
   }
 
   /**
@@ -470,8 +505,23 @@
 
   /** The selected line, outlined in the preview (over its cells, like a box's selection). */
   function paintLineSelection() {
-    const l = selectedLine();
     const g = svgWrapper.querySelector('svg > g');
+    const w = selectedWall();
+    if (w && g) {
+      const p = makeParser();
+      const [r1, c1, r2, c2] = { left: [w.box.r1, w.box.c1, w.box.r2, w.box.c1], right: [w.box.r1, w.box.c2, w.box.r2, w.box.c2],
+        top: [w.box.r1, w.box.c1, w.box.r1, w.box.c2], bottom: [w.box.r2, w.box.c1, w.box.r2, w.box.c2] }[w.side];
+      const rc = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rc.setAttribute('class', 'wall-selection');
+      rc.setAttribute('pointer-events', 'none');
+      rc.setAttribute('x', c1 * p.cellW);
+      rc.setAttribute('y', r1 * p.cellH);
+      rc.setAttribute('width', (c2 - c1 + 1) * p.cellW);
+      rc.setAttribute('height', (r2 - r1 + 1) * p.cellH);
+      rc.setAttribute('fill', 'rgba(251,146,60,0.45)');
+      g.appendChild(rc);
+    }
+    const l = selectedLine();
     if (!l || !g) return;
     const p = makeParser();
     const NS = 'http://www.w3.org/2000/svg';
@@ -622,14 +672,15 @@
       e.preventDefault();
       const G = Grid2DEditor;
       const t = editor.value;
-      const ops = e.shiftKey
-        ? {
-            ArrowRight: [() => resizeAt(t, box, 2, 0), 'Expanded width +2'],
-            ArrowLeft: [() => resizeAt(t, box, -2, 0), 'Shrank width -2'],
-            ArrowDown: [() => resizeAt(t, box, 0, 1), 'Expanded height +1'],
-            ArrowUp: [() => resizeAt(t, box, 0, -1), 'Shrank height -1']
-          }
-        : {
+      if (e.shiftKey) {
+        // the arrow moves the selected wall that way (out: the box grows; in: it shrinks);
+        // an arrow across it moves the right (or bottom) wall
+        const dir = { ArrowRight: 'right', ArrowLeft: 'left', ArrowDown: 'bottom', ArrowUp: 'top' }[e.key];
+        const sel = selectedWall();
+        const side = sel && (sel.side === dir || sel.side === OPPOSITE[dir]) ? sel.side : dir === 'left' || dir === 'right' ? 'right' : 'bottom';
+        return resizeWall({ box: sel ? sel.box : box, side }, side === dir);
+      }
+      const ops = {
             ArrowRight: [() => G.shiftBoxWithElasticWires(t, box, 0, 1), 'Shifted Box →'],
             ArrowLeft: [() => G.shiftBoxWithElasticWires(t, box, 0, -1), 'Shifted Box ←'],
             ArrowDown: [() => G.shiftBoxWithElasticWires(t, box, 1, 0), 'Shifted Box ↓'],
@@ -708,9 +759,17 @@
     editor.focus({ preventScroll: true });
     editor.selectionStart = editor.selectionEnd = charIdx;
     virtualCursor = { text: editor.value, idx: charIdx, r, c };
-    previewCaret = { text: editor.value, idx: charIdx };
+    // the wall nearest the click is selected (the + / − buttons move it)
+    const g = svgWrapper.querySelector('svg > g');
+    if (g && g.getScreenCTM()) {
+      const pt = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(g.getScreenCTM().inverse());
+      const pp = makeParser();
+      const x = pt.x / pp.cellW, y = pt.y / pp.cellH;
+      const d = { right: box.c2 + 1 - x, bottom: (box.r2 + 1 - y) * 2, left: x - box.c1, top: (y - box.r1) * 2 };
+      wallSel = { text: editor.value, idx: charIdx, side: ['right', 'bottom', 'left', 'top'].reduce((a, k) => (d[k] < d[a] ? k : a)) };
+    }
     onCaretMove();
-    showToast(`Selected box #${idx + 1} — use Shift/Size buttons or Alt+Arrows`);
+    showToast(`Selected box #${idx + 1}${wallSel ? `, its ${wallSel.side} wall: + / − move it out / in` : ''}; the arrows (or Alt+Arrows) move the box`);
   });
 
   /*************************************************************************
@@ -796,19 +855,18 @@
     caretMovesWithBox(res, dr, dc);
     applyGridOperationResult(res, label);
   })());
-  const resize = (dw, dh, label) => requireBox((box) => {
-    const side = resizeSide(box, dw !== 0);
-    applyGridOperationResult(Grid2DEditor.resizeBoxSide(editor.value, box, dw, dh, side), side ? `${label} (${side} side)` : label);
-  });
+  const resize = (grow) => () => {
+    const sel = selectedWall();
+    if (!sel) return showError('Click a box’s wall (or inside the box, near the wall) first: + moves it out, − moves it in');
+    resizeWall(sel, grow);
+  };
 
   $('shift-left').addEventListener('click', shift(0, -1, 'Shifted Box Left ←'));
   $('shift-right').addEventListener('click', shift(0, 1, 'Shifted Box Right →'));
   $('shift-up').addEventListener('click', shift(-1, 0, 'Shifted Box Up ↑'));
   $('shift-down').addEventListener('click', shift(1, 0, 'Shifted Box Down ↓'));
-  $('resize-wider').addEventListener('click', resize(2, 0, 'Expanded Box Width +2'));
-  $('resize-narrower').addEventListener('click', resize(-2, 0, 'Shrank Box Width -2'));
-  $('resize-taller').addEventListener('click', resize(0, 1, 'Expanded Box Height +1'));
-  $('resize-shorter').addEventListener('click', resize(0, -1, 'Shrank Box Height -1'));
+  $('resize-grow').addEventListener('click', resize(true));
+  $('resize-shrink').addEventListener('click', resize(false));
 
   $('btn-undo').addEventListener('click', undo);
   $('btn-redo').addEventListener('click', redo);
@@ -1600,7 +1658,8 @@
     // Leave the page alone when there's nothing to draw: changing it during a mouse drag
     // would cancel the browser's own text selection
     const line = selectedLine();
-    if (!blockSel && !showCaret && !showVirtual && !moveDrag && !line) {
+    const wall = selectedWall();
+    if (!blockSel && !showCaret && !showVirtual && !moveDrag && !line && !wall) {
       if (overlay.firstChild) overlay.textContent = '';
       return;
     }
@@ -1621,6 +1680,11 @@
       rect(b.r1, b.c1, b.r2, b.c2, 'background:rgba(99,102,241,.32);outline:1px dashed rgba(165,180,252,.9)', 'block-sel');
     }
     if (line) for (const p of line.cells) rect(p.r, p.c, p.r, p.c, 'background:rgba(56,189,248,.28)', 'line-sel');
+    if (wall) {
+      const b = wall.box;
+      const [r1, c1, r2, c2] = { left: [b.r1, b.c1, b.r2, b.c1], right: [b.r1, b.c2, b.r2, b.c2], top: [b.r1, b.c1, b.r1, b.c2], bottom: [b.r2, b.c1, b.r2, b.c2] }[wall.side];
+      rect(r1, c1, r2, c2, 'background:rgba(251,146,60,.30);outline:1px solid rgba(251,146,60,.8)', 'wall-sel');
+    }
     if (moveDrag && (moveDrag.dr || moveDrag.dc)) {
       // Where the dragged block will land, showing its text
       const b = moveDrag.block, { dr, dc } = moveDrag;
