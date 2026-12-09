@@ -88,7 +88,8 @@ another one or make two boxes' walls touch is refused with a message saying why.
 moves in that case. For a custom layout, edit the text by hand.
 
 **Boxes inside boxes** grow into the empty space inside the box around them (typing, Enter,
-+W/+H): the outer box never resizes on its own. If there isn't enough room you're told so;
++W/+H): the outer box never resizes on its own. A line attached to the wall that grows gets
+shorter (keeping its arrowhead and at least one cell of shaft) instead of stopping it. If there isn't enough room you're told so;
 make the outer box bigger first.
 
 **Insert / overwrite** (the `INS` / `OVR` button at the bottom right, or the Insert key): in

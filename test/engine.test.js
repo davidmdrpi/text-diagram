@@ -1226,7 +1226,7 @@ test('Enter at the end of the first line of every box in every preset succeeds a
       const label = `${preset}: ${b.macroKey || b.lines[0]}`;
       // A box inside another box only grows into empty space inside it; with none there,
       // auto-fit declines (the editor then types the newline as plain text)
-      if (Grid2DEditor.enclosingBox(parse(text).boxes, b) && res && /Not enough empty space/.test(res.error || '')) continue;
+      if (Grid2DEditor.enclosingBox(parse(text).boxes, b) && res && /Not enough empty space|would get too short/.test(res.error || '')) continue;
       assert.ok(res && !res.error, `${label}: ${res && res.error}`);
       assert.equal(parse(res.text).boxes.length, parse(text).boxes.length, `${label}: box count`);
       assert.deepEqual(sig(res.text), sig(text), `${label}: wiring`);
@@ -2833,3 +2833,38 @@ test('a line moving sideways pushes the label beside it along (keeping a space),
     'The line can’t move there: “label” is in the way'
   ]);
 });
+
+test('a box inside another grows into a line on the side it grows: the line gets shorter, keeping its arrowhead', () => {
+  const t = [
+    '/--------------------------\\',
+    '|                          |',
+    '|  +---------+             |',
+    '|  |  Auth   +<-----+      |',
+    '|  |         |      |      |',
+    '|  +---------+      |      |',
+    '|           +---+   |      |',
+    '|           | S +<--+      |',
+    '|           +---+   label  |',
+    '\\--------------------------/'
+  ].join('\n');
+  const auth = () => parse(text).boxes.find((b) => b.lines[0] === 'Auth');
+  let text = t;
+  for (let i = 0; i < 2; i++) {
+    const res = Grid2DEditor.resizeBoxSide(text, auth(), 2, 0, null);
+    assert.ok(!res.error, res.error);
+    text = res.text;
+  }
+  assert.equal(text.split('\n')[3], '|  |  Auth       +<-+      |');
+  assert.deepEqual(DitaaParserConnections(text), DitaaParserConnections(t), 'still connected');
+  // one more would leave the arrow no shaft: refused, saying why (not blaming the outer box)
+  assert.match(Grid2DEditor.resizeBoxSide(text, auth(), 2, 0, null).error, /line on that side would get too short/);
+  // and the outer box isn't named after a line's label
+  const P = new DitaaParser(LENIENT);
+  const a = P.parse(t);
+  assert.equal(Grid2DEditor.boxName(a, a.boxes.find((b) => b.r1 === 0)), 'box');
+});
+function DitaaParserConnections(x) {
+  const P = new DitaaParser(LENIENT);
+  const a = P.parse(x);
+  return P.connections(a).map((ids) => ids.map((i) => a.boxes[i].lines[0] || '?').sort().join('-')).sort();
+}

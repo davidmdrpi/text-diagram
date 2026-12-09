@@ -2449,6 +2449,7 @@
       const outerName = this.boxName(new DitaaParser({ extensions: true }).parse(rawText), outer);
       const name = outerName && outerName !== 'box' ? `“${outerName}”` : 'the box around it';
       const noRoom = { error: `Not enough empty space inside ${name}: make it bigger first` };
+      const lineTooShort = { error: 'Can’t grow that way: the line on that side would get too short (move the other end, or delete the line, first)' };
       const blank = (r1, c1, r2, c2) => {
         for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) if (at(r, c) !== ' ') return false;
         return true;
@@ -2474,6 +2475,40 @@
         }
       };
       const shrinkable = (cells) => cells.every(([r, c, wallRow]) => (wallRow ? '-='.includes(at(r, c)) : at(r, c) === ' '));
+      /**
+       * The room for the right (bottom) wall to move k cells on: blank, or lines running
+       * straight out of that wall, which get k cells shorter (keeping an arrowhead, at least
+       * one cell of shaft, and a dash if they were dashed). Returns a function that fixes those
+       * lines up after the wall has moved, or null when there's no room.
+       */
+      let tooShort = false;
+      const roomBeyond = (b, k, vertical) => {
+        const fixes = [];
+        const [i1, i2] = vertical ? [b.c1, b.c2] : [b.r1, b.r2];
+        const wall = vertical ? b.r2 : b.c2;
+        const cell = (i, j) => (vertical ? [wall + j, i] : [i, wall + j]); // j cells beyond the wall
+        const [straight, dash, head] = vertical ? ['|:', ':', '^'] : ['-=', '=', '<'];
+        for (let i = i1; i <= i2; i++) {
+          let clear = true;
+          for (let j = 1; j <= k; j++) if (at(...cell(i, j)) !== ' ') clear = false;
+          if (clear) continue;
+          // corners can't have a line: the wall there grows along the box's side
+          if (i === i1 || i === i2) return null;
+          let j = 1;
+          const hasHead = at(...cell(i, 1)) === head;
+          if (hasHead) j++;
+          const run = [];
+          for (; straight.includes(at(...cell(i, j))) && at(...cell(i, j)) !== ' '; j++) run.push(j);
+          if (run.length - k < 1) { tooShort = true; return null; }
+          const dashed = run.some((jj) => at(...cell(i, jj)) === dash);
+          fixes.push(() => {
+            const left = run.filter((jj) => jj > k);
+            if (hasHead) { const [y, x] = cell(i, left.shift()); g[y][x] = head; }
+            if (dashed && left.length && !left.some((jj) => at(...cell(i, jj)) === dash)) { const [y, x] = cell(i, left[0]); g[y][x] = dash; }
+          });
+        }
+        return () => fixes.forEach((f) => f());
+      };
       let b = { ...box };
       const diamond = box.shape === 'choice';
       if (dw > 0) {
@@ -2483,8 +2518,10 @@
           moveWallCol(b, b.c1, b.c1 - 1);
           b = { ...b, c1: b.c1 - 1, c2: b.c2 + 1 };
         } else {
-          if (!insideOuter(b.r1, b.c2 + 1, b.r2, b.c2 + dw) || !blank(b.r1, b.c2 + 1, b.r2, b.c2 + dw)) return noRoom;
+          const fix = insideOuter(b.r1, b.c2 + 1, b.r2, b.c2 + dw) && roomBeyond(b, dw, false);
+          if (!fix) return tooShort ? lineTooShort : noRoom;
           moveWallCol(b, b.c2, b.c2 + dw);
+          fix();
           b = { ...b, c2: b.c2 + dw };
         }
       } else if (dw < 0) {
@@ -2512,8 +2549,10 @@
           moveWallRow(b, b.r1, b.r1 - 1);
           b = { ...b, r1: b.r1 - 1, r2: b.r2 + 1 };
         } else {
-          if (!insideOuter(b.r2 + 1, b.c1, b.r2 + dh, b.c2) || !blank(b.r2 + 1, b.c1, b.r2 + dh, b.c2)) return noRoom;
+          const fix = insideOuter(b.r2 + 1, b.c1, b.r2 + dh, b.c2) && roomBeyond(b, dh, true);
+          if (!fix) return tooShort ? lineTooShort : noRoom;
           moveWallRow(b, b.r2, b.r2 + dh);
+          fix();
           b = { ...b, r2: b.r2 + dh };
         }
       } else if (dh < 0 && diamond) {
@@ -3010,8 +3049,11 @@
     static boxName(ast, b) {
       if (b.macroKey) return `[${b.macroKey}]`;
       if (b.lines[0]) return b.lines[0];
+      // (in a box with boxes inside, only a title on its first row: other text there is
+      // the inner lines' labels, e.g. "dashed wire")
+      const holdsBoxes = ast.boxes.some((o) => o !== b && o.r1 > b.r1 && o.r2 < b.r2 && o.c1 > b.c1 && o.c2 < b.c2);
       const inner = ast.freeTexts
-        .filter((t) => t.r > b.r1 && t.r < b.r2 && t.c > b.c1 && t.c < b.c2 && t.text)
+        .filter((t) => t.r > b.r1 && t.r < b.r2 && t.c > b.c1 && t.c < b.c2 && t.text && (!holdsBoxes || t.r === b.r1 + 1))
         .sort((a, b2) => a.r - b2.r || a.c - b2.c)[0];
       return inner ? inner.text : 'box';
     }
