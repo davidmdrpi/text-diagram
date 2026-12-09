@@ -20,8 +20,10 @@ Click a box or a line (in the text or the preview) to select it, then:
 | Action | Buttons | Keys |
 | --- | --- | --- |
 | Move box, line (or the selected block) | ← ↑ ↓ → | `Alt+Arrows` |
-| Resize box (on the side the caret is near) | +W −W +H −H | `Alt+Shift+Arrows` |
-| Toggle shape / color tag | `{c}` `{s}` `{d}` `cBLU` … | |
+| Resize box: the selected wall moves out / in | + − | `Alt+Shift+Arrows` (move the selected wall that way) |
+| Toggle shape tag | `{c}` `{s}` `{d}` | |
+| Box color: blue → green → yellow → red → pink → black → none | the color swatch (shows the box's color) | |
+| Selected line: solid ↔ dashed; arrowhead → both ends → none | `──` / `┄┄`, `─▸` / `◂─▸` / `──` | |
 | Delete the block selection, or the line / box at the caret | ⌫ | right-click → *Delete …* |
 | Undo / redo | ↶ ↷ | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) |
 
@@ -32,7 +34,7 @@ inserting text naturally pushes the rest of a line along:
   beside it move over to make room (a box beside it moves as a whole); lines above and below
   are untouched. Lines above and below are not re-routed: if one no longer meets what moved,
   fix it by hand or redraw it with a connection.
-- Enter inside a box (or the +H button) adds a line to that box only: boxes beside it keep
+- Enter inside a box (or + on its bottom wall) adds a line to that box only: boxes beside it keep
   their size, the space and vertical wires around them stretch, and a horizontal arrow to a
   box beside it stays attached (that box moves down with the arrow if the arrow moves).
   What is below moves down, like a new line in a text editor.
@@ -46,12 +48,15 @@ inserting text naturally pushes the rest of a line along:
   ordinary text editing, so you can always adjust anything by hand. (Toolbar and right-click
   actions that would break another box are refused with a red message instead.)
 
-The +W / −W buttons follow the same rule (only the box's own lines shift). **Resizing works on
-the side you point at**: with the caret on or near a box's left wall (within two cells, and nearer
-it than the right one) +W / −W move the left wall, out or in; near the top wall +H / −H move the
-top wall. Anywhere else they move the right / bottom wall as before. The caret stays by the wall
-that moved, so pressing again keeps going on that side. When there's no room at the left (or top)
-edge, the rest of the drawing moves over to make it.
+The + / − buttons follow the same rule (only the box's own lines shift). **Resizing moves the
+wall you select**: click one of a box's four walls (in the editor, or near it in the preview), or
+anywhere inside the box to select its nearest wall; the selected wall is highlighted in both.
+**+** moves it out (top up, bottom down, left left, right right) and **−** moves it in, two
+columns for a side wall, one row for the top or bottom. The wall stays selected, so pressing
+again keeps going. `Alt+Shift+Arrows` move the selected wall the arrow's way (an arrow across
+it moves the right or bottom wall). When there's no room at the left (or top)
+edge, the rest of the drawing moves over to make it. This works for a box drawn around the
+whole drawing too, with or without a legend below it, so it can grow in all four directions.
 
 **Moving lines:** a line (connection) is selected like a box: put the caret on it, or click it in
 the preview (it's highlighted in both). The arrow buttons and `Alt+Arrows` then move it, keeping it
@@ -68,7 +73,10 @@ connected:
   moves the run at its left end);
 - the line keeps its style (dashed, arrowheads, `+` connection points); a move that would leave a
   wall, fold the line back on itself, put a bend against a wall or leave an arrowhead without its
-  shaft is refused with a message saying why.
+  shaft is refused with a message saying why;
+- a label in the line's way, or right beside a line moving sideways, is pushed along with it
+  (keeping a space on both sides) while there's room; after that the move is refused, naming
+  the text in the way.
 
 **Moving boxes keeps their connections:** when the arrow buttons or `Alt+Arrows` move a box,
 every line attached to it stays attached. Lines on the walls it slides along move with it,
@@ -84,7 +92,8 @@ another one or make two boxes' walls touch is refused with a message saying why.
 moves in that case. For a custom layout, edit the text by hand.
 
 **Boxes inside boxes** grow into the empty space inside the box around them (typing, Enter,
-+W/+H): the outer box never resizes on its own. If there isn't enough room you're told so;
+the + button): the outer box never resizes on its own. A line attached to the wall that grows gets
+shorter (keeping its arrowhead and at least one cell of shaft) instead of stopping it. If there isn't enough room you're told so;
 make the outer box bigger first.
 
 **Insert / overwrite** (the `INS` / `OVR` button at the bottom right, or the Insert key): in
@@ -200,7 +209,11 @@ the end's row instead. Where it has to cross a container's wall, or another line
 crossing becomes a `+`. If the exact end cell can't be reached cleanly, the nearest cell on the
 same wall that can is used. Two toolbar toggles set the style for every connection: solid `──` or
 dashed `┄┄`; and arrowhead at the end `─▸`, arrowheads at both ends `◂─▸`, or plain line `──`
-(click to go round the three). Everything drawn is plain ditaa: a dashed line alternates `-=-=`
+(click to go round the three). With a line selected (the caret on it, or a click on it in the
+preview) the same two buttons show that line's style and change it: solid ↔ dashed, and one
+arrowhead → both ends → none → one again (on the end it was on; a line too short for two
+arrowheads, each with a cell of line behind it, goes straight to none), and new connections take
+that style too. Restyled dashed lines alternate `-=-=` like drawn ones. Everything drawn is plain ditaa: a dashed line alternates `-=-=`
 (or `|:|:`), and an arrowhead always has a straight shaft (boxes one character apart have no room
 for an arrow, only a plain line; where the start of a two-headed line has no room for one, it gets
 the end's arrowhead only, and the status line says so).

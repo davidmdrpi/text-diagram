@@ -1196,14 +1196,152 @@ test('lines can be selected like boxes (in the editor or the preview) and the ar
     assert.equal(await page.locator('#svg-wrapper .line-selection').count(), 1);
     await page.click('#shift-down');
     assert.equal((await lines())[3], '|       +--------->+       |');
-    // resize: caret on A's left wall → +W grows A to the left
+    // resize: caret by A's left wall selects it → + grows A to the left
     const w = await cellXY(page, 1, 1);
     await page.mouse.click(w.x, w.y);
-    await page.click('#resize-wider');
+    await page.click('#resize-grow');
     const ls = await lines();
     assert.equal(ls[0].indexOf('+'), 0);
     assert.match(ls[1], /^\|   A {5}\|/, 'the left wall moved out; the label stayed put');
-    assert.match(await page.textContent('#toast-indicator'), /left side/);
+    assert.match(await page.textContent('#toast-indicator'), /left wall/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('with a line selected the style buttons restyle it; one color button cycles a box through the colors', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    await page.evaluate(() => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = ['+-------+          +-------+', '| A     +--------->+ B     |', '+-------+          +-------+'].join('\n');
+      ed.dispatchEvent(new Event('input'));
+    });
+    const row = async () => (await page.inputValue('#ascii-editor')).split('\n')[1];
+    const p = await cellXY(page, 1, 12);
+    await page.mouse.click(p.x, p.y); // the caret on the line selects it
+    assert.equal(await page.textContent('#toggle-conn-arrow'), '─▸', 'the button shows the line’s style');
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await row(), '| A     +<-------->+ B     |', 'arrowheads at both ends');
+    assert.equal(await page.textContent('#toggle-conn-arrow'), '◂─▸');
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await row(), '| A     +----------+ B     |', 'none');
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await row(), '| A     +--------->+ B     |', 'one again, on the end it was on');
+    await page.click('#toggle-conn-dashed');
+    assert.equal(await row(), '| A     +=-=-=-=-=>+ B     |', 'dashed: alternating, as connections are drawn');
+    assert.equal(await page.textContent('#toggle-conn-dashed'), '┄┄');
+    await page.click('#toggle-conn-dashed');
+    assert.equal(await row(), '| A     +--------->+ B     |', 'solid');
+    // a box: one button goes through the six colors, then none
+    const q = await cellXY(page, 1, 3);
+    await page.mouse.click(q.x, q.y);
+    const seen = [];
+    for (let i = 0; i < 7; i++) {
+      await page.click('#color-cycle');
+      const m = (await page.inputValue('#ascii-editor')).split('\n')[1].match(/c(BLU|GRE|YEL|RED|PNK|BLK)/);
+      seen.push(m ? m[0] : 'none');
+    }
+    assert.deepEqual(seen, ['cBLU', 'cGRE', 'cYEL', 'cRED', 'cPNK', 'cBLK', 'none']);
+    assert.match(await page.getAttribute('#color-cycle', 'title'), /none.*Click for blue/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('select a box’s wall (caret on it, near it, or a click in the preview): + moves it out, − moves it in', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    const T = ['', '', '    +-------+', '    |       |', '    |   A   |', '    |       |', '    +-------+'].join('\n');
+    const set = (t) => page.evaluate((v) => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = v;
+      ed.dispatchEvent(new Event('input'));
+    }, t);
+    const box = async () => (await boxes(page))[0];
+    const clickCell = async (r, c) => { const p = await cellXY(page, r, c); await page.mouse.click(p.x, p.y); };
+    const rect = (b) => [b.r1, b.c1, b.r2, b.c2];
+    const cases = [
+      ['top', [2, 8], [1, 4, 6, 12], [3, 4, 6, 12]],
+      ['bottom', [6, 8], [2, 4, 7, 12], [2, 4, 5, 12]],
+      ['left', [4, 4], [2, 2, 6, 12], [2, 6, 6, 12]],
+      ['right', [4, 12], [2, 4, 6, 14], [2, 4, 6, 10]]
+    ];
+    for (const [side, [r, c], grown, shrunk] of cases) {
+      await set(T);
+      await clickCell(r, c);
+      assert.equal(await page.locator('.wall-sel').count(), 1, `${side}: the wall is highlighted`);
+      assert.equal(await page.locator('#svg-wrapper .wall-selection').count(), 1, `${side}: in the preview too`);
+      await page.click('#resize-grow');
+      assert.deepEqual(rect(await box()), grown, `${side} +`);
+      await page.click('#resize-grow');
+      await page.click('#resize-shrink');
+      assert.deepEqual(rect(await box()), grown, `${side}: the same wall stays selected (+ then −)`);
+      await set(T);
+      await clickCell(r, c);
+      await page.click('#resize-shrink');
+      assert.deepEqual(rect(await box()), shrunk, `${side} −`);
+    }
+    // inside the box: the nearest wall (here the label is nearest the left wall)
+    await set(T);
+    await clickCell(4, 6);
+    await page.click('#resize-grow');
+    assert.deepEqual(rect(await box()), [2, 2, 6, 12], 'nearest wall: left');
+    // a click in the preview near the right wall selects it
+    await set(T);
+    const pos = await page.evaluate(() => {
+      const g = document.querySelector('#svg-wrapper svg > g');
+      const pt = new DOMPoint(11.6 * 10, 4 * 18).matrixTransform(g.getScreenCTM());
+      return { x: pt.x, y: pt.y };
+    });
+    await page.mouse.click(pos.x, pos.y);
+    await page.click('#resize-grow');
+    assert.deepEqual(rect(await box()), [2, 4, 6, 14], 'preview: right wall');
+    // Alt+Shift+Arrows move the selected wall that way
+    await set(T);
+    await clickCell(2, 8); // top wall
+    await page.keyboard.press('Alt+Shift+ArrowUp');
+    assert.deepEqual(rect(await box()), [1, 4, 6, 12], 'top wall up: taller');
+    await page.keyboard.press('Alt+Shift+ArrowDown');
+    assert.deepEqual(rect(await box()), [2, 4, 6, 12], 'and down again');
+    // nothing selected: + says what to do
+    await set(T);
+    await clickCell(0, 0);
+    await page.click('#resize-grow');
+    assert.match(await page.textContent('#error-banner'), /Click a box’s wall/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('+ keeps growing the same box (not a box inside it); a short line skips "both arrowheads"', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    const set = (t) => page.evaluate((v) => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = v;
+      ed.dispatchEvent(new Event('input'));
+    }, t);
+    await set(['+---------------+', '|               |', '|    +-----+    |', '|    | in  |    |', '|    +-----+    |', '|               |', '+---------------+'].join('\n'));
+    const rects = async () => (await boxes(page)).map((b) => [b.r1, b.c1, b.r2, b.c2]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const p = await cellXY(page, 3, 16); // the outer box's right wall
+    await page.mouse.click(p.x, p.y);
+    for (let i = 0; i < 3; i++) await page.click('#resize-grow');
+    assert.deepEqual(await rects(), [[0, 0, 6, 22], [2, 5, 4, 11]], 'the outer box grew three times; the inner one is as it was');
+    assert.equal(await page.locator('.wall-sel').count(), 1);
+    // a vertical line of one cell + arrowhead: one → (no room for both) → none → one
+    await set(['+---+', '| A |', '+-+-+', '  |', '  v', '+-+-+', '| B |', '+---+'].join('\n'));
+    const q = await cellXY(page, 3, 2);
+    await page.mouse.click(q.x, q.y);
+    const col = async () => (await page.inputValue('#ascii-editor')).split('\n').slice(3, 5).map((l) => l[2]).join('');
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await col(), '||', 'no room for two: no arrowhead');
+    assert.match(await page.textContent('#toast-indicator'), /no arrowhead.*too short/i);
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await col(), '|v', 'one again, where it was');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

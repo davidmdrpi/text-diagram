@@ -1226,7 +1226,7 @@ test('Enter at the end of the first line of every box in every preset succeeds a
       const label = `${preset}: ${b.macroKey || b.lines[0]}`;
       // A box inside another box only grows into empty space inside it; with none there,
       // auto-fit declines (the editor then types the newline as plain text)
-      if (Grid2DEditor.enclosingBox(parse(text).boxes, b) && res && /Not enough empty space/.test(res.error || '')) continue;
+      if (Grid2DEditor.enclosingBox(parse(text).boxes, b) && res && /Not enough empty space|would get too short/.test(res.error || '')) continue;
       assert.ok(res && !res.error, `${label}: ${res && res.error}`);
       assert.equal(parse(res.text).boxes.length, parse(text).boxes.length, `${label}: box count`);
       assert.deepEqual(sig(res.text), sig(text), `${label}: wiring`);
@@ -2776,4 +2776,189 @@ test('a box moved to touch another one is refused with that reason', () => {
   // (no lines at all: only the touching stops it)
   const A = parse(t).boxes.find((b) => b.lines[0] === 'A');
   assert.match(Grid2DEditor.shiftBoxWithElasticWires(t, A, 1, 0).error, /touch another box/);
+});
+
+/* ---------------- A box around the whole drawing grows any way; lines push their labels ---------------- */
+
+test('a box around the drawing (with a legend below) grows from the left, the top and both other sides', () => {
+  const t = [
+    '/--------------\\',
+    '|  +---+       |',
+    '|  | A +--->   |',
+    '|  +---+       |',
+    '\\--------------/',
+    '',
+    '',
+    '# Legend',
+    '# A = thing'
+  ].join('\n');
+  const big = () => parse(text).boxes.find((b) => b.r1 === 0 && b.c1 === 0);
+  let text = t;
+  for (const [dw, dh, side] of [[2, 0, 'left'], [2, 0, 'left'], [0, 1, 'top'], [2, 0, null], [0, 1, null]]) {
+    const res = Grid2DEditor.resizeBoxSide(text, big(), dw, dh, side);
+    assert.ok(!res.error, `${side}: ${res.error}`);
+    text = res.text;
+  }
+  const ls = text.split('\n');
+  assert.equal(ls[0], '/--------------------\\');
+  assert.equal(ls[3], '|      | A +--->     |', 'four columns more on the left, two on the right');
+  assert.deepEqual(ls.slice(-2), ['# Legend', '# A = thing'], 'the legend is kept');
+});
+
+test('a line moving sideways pushes the label beside it along (keeping a space), until there is no room', () => {
+  const t = [
+    '+---------------+',
+    '|  A            |',
+    '+--+------------+',
+    '   :',
+    '   |  label   |',
+    '   v          |',
+    '+--+-----------+-+',
+    '|  B             |',
+    '+----------------+'
+  ].join('\n');
+  let x = t;
+  const rows = [];
+  for (let i = 0; i < 6; i++) {
+    const res = Grid2DEditor.moveLine(x, 4, 3 + i, 0, 1);
+    if (res.error) { rows.push(res.error); break; }
+    x = res.text;
+    rows.push(x.split('\n')[4]);
+  }
+  assert.deepEqual(rows, [
+    '    | label   |',
+    '     | label  |',
+    '      | label |',
+    '       |label |',
+    'The line can’t move there: “label” is in the way'
+  ]);
+});
+
+test('a box inside another grows into a line on the side it grows: the line gets shorter, keeping its arrowhead', () => {
+  const t = [
+    '/--------------------------\\',
+    '|                          |',
+    '|  +---------+             |',
+    '|  |  Auth   +<-----+      |',
+    '|  |         |      |      |',
+    '|  +---------+      |      |',
+    '|           +---+   |      |',
+    '|           | S +<--+      |',
+    '|           +---+   label  |',
+    '\\--------------------------/'
+  ].join('\n');
+  const auth = () => parse(text).boxes.find((b) => b.lines[0] === 'Auth');
+  let text = t;
+  for (let i = 0; i < 2; i++) {
+    const res = Grid2DEditor.resizeBoxSide(text, auth(), 2, 0, null);
+    assert.ok(!res.error, res.error);
+    text = res.text;
+  }
+  assert.equal(text.split('\n')[3], '|  |  Auth       +<-+      |');
+  assert.deepEqual(DitaaParserConnections(text), DitaaParserConnections(t), 'still connected');
+  // one more would leave the arrow no shaft: refused, saying why (not blaming the outer box)
+  assert.match(Grid2DEditor.resizeBoxSide(text, auth(), 2, 0, null).error, /line on that side would get too short/);
+  // and the outer box isn't named after a line's label
+  const P = new DitaaParser(LENIENT);
+  const a = P.parse(t);
+  assert.equal(Grid2DEditor.boxName(a, a.boxes.find((b) => b.r1 === 0)), 'box');
+});
+function DitaaParserConnections(x) {
+  const P = new DitaaParser(LENIENT);
+  const a = P.parse(x);
+  return P.connections(a).map((ids) => ids.map((i) => a.boxes[i].lines[0] || '?').sort().join('-')).sort();
+}
+
+/* ---------------- PR 19 review ---------------- */
+
+test('a pushed label never comes to touch another one (Foo next to Bar would read FooBar)', () => {
+  const down = ['------>', '  Foo', '     Bar'].join('\n');
+  assert.match(Grid2DEditor.moveLine(down, 0, 2, 1, 0).error, /“Foo” is in the way/);
+  const up = ['     Bar', '  Foo', '------>'].join('\n');
+  assert.match(Grid2DEditor.moveLine(up, 2, 2, -1, 0).error, /“Foo” is in the way/);
+  // with a space to spare, Foo moves down and stays its own label
+  const room = ['------>', '  Foo', '      Bar'].join('\n');
+  const res = Grid2DEditor.moveLine(room, 0, 2, 1, 0);
+  assert.ok(!res.error, res.error);
+  assert.deepEqual(res.text.split('\n'), ['', '------>', '  Foo Bar']);
+  const texts = parse(res.text).freeTexts.map((t) => t.text).sort();
+  assert.ok(!texts.includes('FooBar'), JSON.stringify(texts));
+});
+
+test('a nested box grows up into an arrow spelled V as well as v, keeping its spelling (and Vpn’s)', () => {
+  for (const H of ['V', 'v']) {
+    const t = ['+-----------------------+', '|                       |', '|  Vpn       |          |', '|            |          |',
+      '|            |          |', `|            ${H}          |`, '|       +----+----+     |', '|       |  Box    |     |',
+      '|       +---------+     |', '+-----------------------+'].join('\n');
+    const res = Grid2DEditor.resizeBoxSide(t, parse(t).boxes.find((b) => b.lines[0] === 'Box'), 0, 1, 'top');
+    assert.ok(!res.error, `${H}: ${res.error}`);
+    const ls = res.text.split('\n');
+    assert.deepEqual(ls.slice(2, 7), ['|  Vpn       |          |', '|            |          |', `|            ${H}          |`,
+      '|       +----+----+     |', '|       |         |     |'], H);
+  }
+});
+
+test('a nested decision diamond widens into an attached arrow, keeping its centre and both ends', () => {
+  const t = [
+    '+-----------------------------------+',
+    '|                                   |',
+    '|     +-------+-------+             |',
+    '|     |               |             |',
+    '|     +  Q? {c}       +<----+       |',
+    '|     |               |     |       |',
+    '|     +-------+-------+     |       |',
+    '|                           |       |',
+    '|        +------+           |       |',
+    '|        |  S   +-----------+       |',
+    '|        +------+                   |',
+    '+-----------------------------------+'
+  ].join('\n');
+  const q = (x) => parse(x).boxes.find((b) => b.shape === 'choice');
+  const res = Grid2DEditor.resizeBoxSide(t, q(t), 2, 0, null);
+  assert.ok(!res.error, res.error);
+  const b = q(res.text);
+  assert.deepEqual([b.c1, b.c2], [5, 23], 'one column out on each side');
+  assert.equal((b.c1 + b.c2) / 2, (q(t).c1 + q(t).c2) / 2, 'same centre');
+  const ls = res.text.split('\n');
+  assert.equal(ls[2][14], '+', 'top vertex on the centre');
+  assert.equal(ls[4].slice(23, 29), '+<---+', 'the arrow is one shorter and keeps its head');
+  assert.deepEqual(DitaaParserConnections(res.text), DitaaParserConnections(t));
+  // a line on the left wall gets shorter too; with one cell of shaft it can't, and says so
+  const withLeft = (row4) => [
+    '+-----------------------------------+',
+    '| |                                 |',
+    '| |   +-------+-------+             |',
+    '| |   |               |             |',
+    row4,
+    ...t.split('\n').slice(5)
+  ].join('\n');
+  const two = withLeft('| +-->+  Q? {c}       +<----+       |');
+  const resL = Grid2DEditor.resizeBoxSide(two, q(two), 2, 0, null);
+  assert.ok(!resL.error, resL.error);
+  assert.equal(resL.text.split('\n')[4], '| +->+   Q? {c}        +<---+       |');
+  assert.deepEqual(DitaaParserConnections(resL.text), DitaaParserConnections(two));
+  const one = withLeft('| +-->+  Q? {c}       +<----+       |').replace('| +-->+', '|  +->+')
+    .replace(/^\| \|  /gm, '|  | ').replace('| |                                 |', '|  |                                |');
+  assert.ok(q(one), one);
+  assert.match(Grid2DEditor.resizeBoxSide(one, q(one), 2, 0, null).error, /too short/, one);
+});
+
+/* ---------------- PR 19 review 2: restyling lines ---------------- */
+
+test('restyling a line never leaves an arrowhead without its shaft; dashed alternates as drawn', () => {
+  const G = Grid2DEditor;
+  const v = ['+---+', '| A |', '+-+-+', '  |', '  v', '+-+-+', '| B |', '+---+'].join('\n');
+  assert.match(G.setLineStyle(v, 3, 2, { heads: [true, true] }).error, /too short for an arrowhead at both ends/);
+  assert.ok(!G.setLineStyle(v, 3, 2, { heads: [false, false] }).error, 'no arrowhead is fine');
+  const h = '+---+  +---+\n| A +=>+ B |\n+---+  +---+';
+  assert.match(G.setLineStyle(h, 1, 5, { heads: [true, true] }).error, /too short/);
+  // dashed, as a connection is drawn: alternating; and two arrowheads keep a dash between them
+  const t = '+---+   +---+\n| A +-->+ B |\n+---+   +---+';
+  const d = G.setLineStyle(t, 1, 5, { dashed: true });
+  assert.equal(d.text.split('\n')[1], '| A +-=>+ B |');
+  const both = G.setLineStyle(d.text, 1, 5, { heads: [true, true] });
+  assert.equal(both.text.split('\n')[1], '| A +<=>+ B |');
+  assert.equal(G.lineStyle(both.text, 1, 5).dashed, true);
+  const long = '+---+          +---+\n| A +--------->+ B |\n+---+          +---+';
+  assert.equal(G.setLineStyle(long, 1, 8, { dashed: true }).text.split('\n')[1], '| A +=-=-=-=-=>+ B |', 'alternating');
 });

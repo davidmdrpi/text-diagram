@@ -1665,7 +1665,8 @@
         if (!moved.error) { text = moved.text; continue; }
         const rerouted = this.rerouteLine(text, a.r, a.c, { r: a.wall.r + dr, c: a.wall.c + dc });
         if (rerouted && !rerouted.error) { text = rerouted.text; continue; }
-        return { error: 'Can’t move the box there: a line on its side can’t follow it (make room, or edit the text)' };
+        const why = (moved.error || '').replace(/^The line can’t move (there|further|that way)(: )?/, '');
+        return { error: `Can’t move the box there: a line on its side can’t follow it${why ? ` (${why})` : ''}: make room, or edit the text` };
       }
       // every line must still end where it did: on the same point of the moved box, the same
       // wall of any other box, or the line it joins. Anything else (a line cut, or left with
@@ -2387,6 +2388,8 @@
         const res = this.resizeBox(flipped.join('\n'), fbox, dw, dh);
         if (!res || res.error) return res;
         const out = res.text.split('\n');
+        // (blank lines at the end, where the legend was left out, may come back trimmed)
+        while (out.length < lines.length && !lines.slice(out.length).some((l, i) => !keep[out.length + i] && l.trim())) out.push('');
         if (out.length !== lines.length) return sideError;
         const W2 = Math.max(W, ...out.map((l, i) => (keep[i] ? 0 : l.length)));
         let back = out.map((l, i) => (keep[i] ? null : flip(l, W2)));
@@ -2406,8 +2409,10 @@
       lines = lines.slice(0, tail);
       if (lines.some((l) => DitaaParser.isLegendOrCommentLine(l))) return { error: 'Can’t resize from the top with # lines between the drawing’s lines: move the caret near the bottom wall instead' };
       // ('.' tops and "'" bottoms are rounded corners too: they trade places like / and \)
-      const SV = { '^': 'v', 'v': '^', '/': '\\', '\\': '/', '.': "'", "'": '.' };
-      const flipRows = (ls) => ls.slice().reverse().map((l) => l.split('').map((ch) => SV[ch] || ch).join(''));
+      const SV = { '^': 'v', 'v': '^', 'V': '^', '/': '\\', '\\': '/', '.': "'", "'": '.' };
+      // (an uppercase V is an arrowhead only on its own: the V of "Vpn" is a letter)
+      const word = (ch) => !!ch && /[A-Za-z0-9]/.test(ch);
+      const flipRows = (ls) => ls.slice().reverse().map((l) => l.split('').map((ch, i) => (ch === 'V' && (word(l[i - 1]) || word(l[i + 1])) ? ch : SV[ch] || ch)).join(''));
       const R = lines.length;
       const flipped = flipRows(lines);
       const fbox = parser.parse(flipped.join('\n')).boxes.find((b) => b.c1 === box.c1 && b.c2 === box.c2 && b.r1 === R - 1 - box.r2 && b.r2 === R - 1 - box.r1);
@@ -2421,6 +2426,16 @@
       let lead = 0;
       while (lead < R2 - R && !back[lead].trim()) lead++;
       back = back.slice(lead).map((l) => l.replace(/\s+$/, ''));
+      // ('V' came back as 'v': each column's down arrowheads get their own spelling back, in order)
+      if (lines.some((l) => l.includes('V'))) {
+        const heads = (ls, c) => ls.map((l, r) => [r, l[c]]).filter(([, ch]) => ch === 'v' || ch === 'V');
+        const W = Math.max(...lines.map((l) => l.length));
+        for (let c = 0; c < W; c++) {
+          const was = heads(lines, c), now = heads(back, c);
+          if (now.length !== was.length || !was.some(([, ch]) => ch === 'V')) continue;
+          now.forEach(([r], i) => { back[r] = back[r].slice(0, c) + was[i][1] + back[r].slice(c + 1); });
+        }
+      }
       const moved = parser.parse(res.text).boxes.find((b) => b.c1 === fbox.c1 && b.c2 === fbox.c2 && b.r1 === fbox.r1);
       const r1 = moved ? R2 - 1 - moved.r2 - lead : Math.max(0, R2 - 1 - res.cursorR - lead);
       return { text: back.concat(legend).join('\n'), cursorR: r1 + 1, cursorC: Math.floor((box.c1 + box.c2) / 2) };
@@ -2446,6 +2461,7 @@
       const outerName = this.boxName(new DitaaParser({ extensions: true }).parse(rawText), outer);
       const name = outerName && outerName !== 'box' ? `“${outerName}”` : 'the box around it';
       const noRoom = { error: `Not enough empty space inside ${name}: make it bigger first` };
+      const lineTooShort = { error: 'Can’t grow that way: the line on that side would get too short (move the other end, or delete the line, first)' };
       const blank = (r1, c1, r2, c2) => {
         for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) if (at(r, c) !== ' ') return false;
         return true;
@@ -2471,17 +2487,63 @@
         }
       };
       const shrinkable = (cells) => cells.every(([r, c, wallRow]) => (wallRow ? '-='.includes(at(r, c)) : at(r, c) === ' '));
+      /**
+       * The room for a wall (side: right, left, bottom, top) to move k cells out: blank, or lines running
+       * straight out of that wall, which get k cells shorter (keeping an arrowhead, at least
+       * one cell of shaft, and a dash if they were dashed). Returns a function that fixes those
+       * lines up after the wall has moved, or null when there's no room.
+       */
+      let tooShort = false;
+      const roomBeyond = (b, k, side) => {
+        const fixes = [];
+        const vertical = side === 'top' || side === 'bottom';
+        const [i1, i2] = vertical ? [b.c1, b.c2] : [b.r1, b.r2];
+        const wall = { right: b.c2, left: b.c1, bottom: b.r2, top: b.r1 }[side];
+        const s = side === 'right' || side === 'bottom' ? 1 : -1;
+        const cell = (i, j) => (vertical ? [wall + s * j, i] : [i, wall + s * j]); // j cells beyond the wall
+        const [straight, dash] = vertical ? ['|:', ':'] : ['-=', '='];
+        // (arrowheads pointing into the box)
+        const heads = { right: '<', left: '>', bottom: '^', top: 'vV' }[side];
+        for (let i = i1; i <= i2; i++) {
+          let clear = true;
+          for (let j = 1; j <= k; j++) if (at(...cell(i, j)) !== ' ') clear = false;
+          if (clear) continue;
+          // corners can't have a line: the wall there grows along the box's side
+          if (i === i1 || i === i2) return null;
+          let j = 1;
+          const head = at(...cell(i, 1));
+          const hasHead = heads.includes(head);
+          if (hasHead) j++;
+          const run = [];
+          for (; straight.includes(at(...cell(i, j))) && at(...cell(i, j)) !== ' '; j++) run.push(j);
+          if (run.length - k < 1) { tooShort = true; return null; }
+          const dashed = run.some((jj) => at(...cell(i, jj)) === dash);
+          fixes.push(() => {
+            const left = run.filter((jj) => jj > k);
+            if (hasHead) { const [y, x] = cell(i, left.shift()); g[y][x] = head; }
+            if (dashed && left.length && !left.some((jj) => at(...cell(i, jj)) === dash)) { const [y, x] = cell(i, left[0]); g[y][x] = dash; }
+          });
+        }
+        return () => fixes.forEach((f) => f());
+      };
       let b = { ...box };
       const diamond = box.shape === 'choice';
       if (dw > 0) {
         if (diamond) {
-          if (!insideOuter(b.r1, b.c1 - 1, b.r2, b.c2 + 1) || !blank(b.r1, b.c1 - 1, b.r2, b.c1 - 1) || !blank(b.r1, b.c2 + 1, b.r2, b.c2 + 1)) return noRoom;
+          // (both walls move one cell: each has the room, or a line there gets shorter)
+          const fixR = insideOuter(b.r1, b.c1 - 1, b.r2, b.c2 + 1) && roomBeyond(b, 1, 'right');
+          const fixL = fixR && roomBeyond(b, 1, 'left');
+          if (!fixL) return tooShort ? lineTooShort : noRoom;
           moveWallCol(b, b.c2, b.c2 + 1);
           moveWallCol(b, b.c1, b.c1 - 1);
+          fixR();
+          fixL();
           b = { ...b, c1: b.c1 - 1, c2: b.c2 + 1 };
         } else {
-          if (!insideOuter(b.r1, b.c2 + 1, b.r2, b.c2 + dw) || !blank(b.r1, b.c2 + 1, b.r2, b.c2 + dw)) return noRoom;
+          const fix = insideOuter(b.r1, b.c2 + 1, b.r2, b.c2 + dw) && roomBeyond(b, dw, 'right');
+          if (!fix) return tooShort ? lineTooShort : noRoom;
           moveWallCol(b, b.c2, b.c2 + dw);
+          fix();
           b = { ...b, c2: b.c2 + dw };
         }
       } else if (dw < 0) {
@@ -2504,13 +2566,19 @@
       }
       if (dh > 0) {
         if (diamond) {
-          if (!insideOuter(b.r1 - 1, b.c1, b.r2 + 1, b.c2) || !blank(b.r1 - 1, b.c1, b.r1 - 1, b.c2) || !blank(b.r2 + 1, b.c1, b.r2 + 1, b.c2)) return noRoom;
+          const fixB = insideOuter(b.r1 - 1, b.c1, b.r2 + 1, b.c2) && roomBeyond(b, 1, 'bottom');
+          const fixT = fixB && roomBeyond(b, 1, 'top');
+          if (!fixT) return tooShort ? lineTooShort : noRoom;
           moveWallRow(b, b.r2, b.r2 + 1);
           moveWallRow(b, b.r1, b.r1 - 1);
+          fixB();
+          fixT();
           b = { ...b, r1: b.r1 - 1, r2: b.r2 + 1 };
         } else {
-          if (!insideOuter(b.r2 + 1, b.c1, b.r2 + dh, b.c2) || !blank(b.r2 + 1, b.c1, b.r2 + dh, b.c2)) return noRoom;
+          const fix = insideOuter(b.r2 + 1, b.c1, b.r2 + dh, b.c2) && roomBeyond(b, dh, 'bottom');
+          if (!fix) return tooShort ? lineTooShort : noRoom;
           moveWallRow(b, b.r2, b.r2 + dh);
+          fix();
           b = { ...b, r2: b.r2 + dh };
         }
       } else if (dh < 0 && diamond) {
@@ -3007,8 +3075,11 @@
     static boxName(ast, b) {
       if (b.macroKey) return `[${b.macroKey}]`;
       if (b.lines[0]) return b.lines[0];
+      // (in a box with boxes inside, only a title on its first row: other text there is
+      // the inner lines' labels, e.g. "dashed wire")
+      const holdsBoxes = ast.boxes.some((o) => o !== b && o.r1 > b.r1 && o.r2 < b.r2 && o.c1 > b.c1 && o.c2 < b.c2);
       const inner = ast.freeTexts
-        .filter((t) => t.r > b.r1 && t.r < b.r2 && t.c > b.c1 && t.c < b.c2 && t.text)
+        .filter((t) => t.r > b.r1 && t.r < b.r2 && t.c > b.c1 && t.c < b.c2 && t.text && (!holdsBoxes || t.r === b.r1 + 1))
         .sort((a, b2) => a.r - b2.r || a.c - b2.c)[0];
       return inner ? inner.text : 'box';
     }
@@ -4033,6 +4104,37 @@
         const runsIn = ([y, x]) => at(y, x) !== ' ' && (vertical ? '-=<>+*' : '|:^vV+*').includes(at(y, x)) && role0(y, x).startsWith('wire');
         if (!other.some(runsIn)) g[e.r][e.c] = wallOrLine(e.r, e.c, vertical);
       });
+      // a label in the line's way moves out of it (a label beside a line moving sideways
+      // keeps a space from it), if there's room: words on one row, single spaces between
+      const newCells = new Set(cells.map((p) => `${p.r},${p.c}`));
+      const isText = (y, x) => at(y, x) !== ' ' && !role0(y, x).startsWith('wire') && role0(y, x) !== 'box-border';
+      const pushed = new Set();
+      const pushLabel = (y, x) => {
+        let a = x, b = x;
+        while (isText(y, a - 1) || (at(y, a - 1) === ' ' && isText(y, a - 2))) a--;
+        while (isText(y, b + 1) || (at(y, b + 1) === ' ' && isText(y, b + 2))) b++;
+        if (pushed.has(`${y},${a}`)) return;
+        const free = (yy, xx) => yy >= 0 && xx >= 0 && at(yy, xx) === ' ' && !newCells.has(`${yy},${xx}`);
+        if (dc) {
+          const nx = dc > 0 ? b + 1 : a - 1;
+          // (and it doesn't come to touch whatever is beyond it)
+          if (!free(y, nx) || (nx + dc >= 0 && at(y, nx + dc) !== ' ')) return;
+          if (dc > 0) { for (let k = b; k >= a; k--) g[y][k + 1] = g[y][k]; g[y][a] = ' '; }
+          else { for (let k = a; k <= b; k++) g[y][k - 1] = g[y][k]; g[y][b] = ' '; }
+          pushed.add(`${y},${a + dc}`);
+        } else {
+          for (let k = a; k <= b; k++) if (!free(y + dr, k)) return;
+          // (nor touch text already on that row: "Foo" next to "Bar" would read "FooBar")
+          if ((a > 0 && at(y + dr, a - 1) !== ' ') || at(y + dr, b + 1) !== ' ') return;
+          for (let k = a; k <= b; k++) { g[y + dr][k] = g[y][k]; g[y][k] = ' '; }
+          pushed.add(`${y + dr},${a}`);
+        }
+      };
+      cells.forEach((p, i) => {
+        if (isText(p.r, p.c)) pushLabel(p.r, p.c);
+        const upDown = [cells[i - 1], cells[i + 1]].some((q) => q && q.c === p.c);
+        if (dc && upDown && isText(p.r, p.c + dc)) pushLabel(p.r, p.c + dc);
+      });
       // draw the new route
       const ast = new DitaaParser({ extensions: true }).parse(this.fromGridState(state));
       const role = (y, x) => (ast.cellRole[y] && ast.cellRole[y][x]) || 'empty';
@@ -4057,7 +4159,14 @@
           const b = ast.boxes.find((x) => this.portDirections([x], p.r, p.c).length);
           if (!b || !b.isContainer) return { error: 'The line can’t move there: a box is in the way' };
           out = '+';
-        } else return { error: `The line can’t move there: “${ch}” is in the way` };
+        } else {
+          // (the whole word, not just its first letter)
+          let a = p.c, b = p.c;
+          while (at(p.r, a - 1) !== ' ' && !role(p.r, a - 1).startsWith('wire')) a--;
+          while (at(p.r, b + 1) !== ' ' && !role(p.r, b + 1).startsWith('wire')) b++;
+          const word = g[p.r].slice(a, b + 1).join('');
+          return { error: `The line can’t move there: “${word}” is in the way` };
+        }
         if ((bend || out === '+') && touchesWall(p.r, p.c) && ro !== 'box-border') return { error: 'The line can’t move there: a bend or crossing would touch a box' };
         if (bend && touchesLine(p.r, p.c)) return { error: 'The line can’t move there: a bend would touch another line' };
         draw.push([p.r, p.c, out, inD, outD]);
@@ -4083,6 +4192,98 @@
       const moved = onSeg(k) ? { r: r + dr, c: c + dc } : (() => { const a = nv[k], b = nv[Math.min(k + 1, nv.length - 1)]; return { r: Math.round((a.r + b.r) / 2), c: Math.round((a.c + b.c) / 2) }; })();
       const res = { text: this.fromGridState(state), cursorR: moved.r, cursorC: moved.c, line: cells };
       return this.guardOtherBoxes(rawText, res, 'move the line');
+    }
+
+    /**
+     * The style of the line through (r, c): { dashed, heads: [atStart, atEnd] } (an arrowhead
+     * at either end), or null when there is no line there.
+     */
+    static lineStyle(rawText, r, c) {
+      const t = this.traceLine(rawText, r, c);
+      if (!t) return null;
+      const P = t.cells;
+      return {
+        dashed: P.some((p) => !p.cross && !p.wall && '=:'.includes(p.ch)),
+        heads: [P[0], P[P.length - 1]].map((p) => '<>^vV'.includes(p.ch)),
+        ends: t.ends.map((e) => e.kind),
+        cells: P.map((p) => `${p.r},${p.c}`).join(' ')
+      };
+    }
+
+    /**
+     * Restyles the line through (r, c): style.dashed (all its straight runs '=' / ':', or
+     * '-' / '|'), style.heads [atStart, atEnd] (an arrowhead pointing out of each end, or
+     * not). Bends, crossings and points on walls stay as they are. Returns
+     * { text, cursorR, cursorC } or { error }.
+     */
+    static setLineStyle(rawText, r, c, style = {}) {
+      const t = this.traceLine(rawText, r, c);
+      if (!t) return { error: 'Put the caret on a line (not where lines meet) to change its style' };
+      const P = t.cells;
+      const n = P.length;
+      const cur = this.lineStyle(rawText, r, c);
+      const dashed = style.dashed === undefined ? cur.dashed : style.dashed;
+      const heads = style.heads || cur.heads;
+      const state = this.toGridState(rawText);
+      const g = state.grid;
+      const DIRS = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+      const dirOf = (p, q) => DIRS.findIndex(([y, x]) => y === Math.sign(q.r - p.r) && x === Math.sign(q.c - p.c));
+      const HEAD = ['^', '>', 'v', '<'];
+      // which way a cell runs: from its character, or (an arrowhead) from its neighbour in the line
+      const horizAt = (i) => {
+        const ch = P[i].ch;
+        if ('-=<>'.includes(ch)) return true;
+        if ('|:^vV'.includes(ch)) return false;
+        const q = P[i === 0 ? 1 : i - 1];
+        return q ? q.r === P[i].r : true;
+      };
+      // (a dashed line alternates -=-= or |:|:, as a connection is drawn)
+      const straight = (i) => this.lineChar(horizAt(i), dashed, i);
+      P.forEach((p, i) => {
+        if (p.cross || p.wall || !'-=|:'.includes(p.ch)) return;
+        g[p.r][p.c] = straight(i);
+      });
+      for (const k of [0, 1]) {
+        const i = k ? n - 1 : 0;
+        const p = P[i];
+        const isHead = '<>^vV'.includes(p.ch);
+        if (p.cross || p.wall || (!isHead && !'-=|:'.includes(p.ch))) {
+          if (heads[k]) return { error: 'There’s no room for an arrowhead at that end of the line (it ends in a bend or a crossing)' };
+          continue;
+        }
+        if (n === 1 && heads[0] && heads[1]) return { error: 'This line is one cell long: it has room for one arrowhead' };
+        if (heads[k]) {
+          // pointing out of the line: from its neighbour (or towards the wall it ends on)
+          const e = t.ends[k];
+          let d;
+          if (n > 1) d = dirOf(P[k ? n - 2 : 1], p);
+          else if (e.kind === 'wall' || e.kind === 'join') d = dirOf(p, e);
+          else d = horizAt(i) ? (k ? 1 : 3) : (k ? 2 : 0);
+          const want = HEAD[d];
+          g[p.r][p.c] = isHead && (p.ch === want || (want === 'v' && p.ch === 'V')) ? p.ch : want;
+        } else if (isHead) {
+          g[p.r][p.c] = straight(i);
+        }
+      }
+      // 2. the finished line: each arrowhead has a straight cell of line behind it (plain
+      // ditaa needs that shaft), and a dashed line still has a dash
+      const at = (p) => g[p.r][p.c];
+      for (const k of [0, 1]) {
+        const i = k ? n - 1 : 0;
+        if (!'<>^vV'.includes(at(P[i]))) continue;
+        const q = P[k ? n - 2 : 1];
+        if (!q || !'-=|:'.includes(at(q))) {
+          return { error: heads[0] && heads[1] ? 'This line is too short for an arrowhead at both ends: each needs a cell of line behind it'
+            : 'There’s no room for an arrowhead there: it needs a straight cell of line behind it' };
+        }
+      }
+      if (dashed && !P.some((p) => !p.cross && !p.wall && '=:'.includes(at(p)))) {
+        // (the dash went where an arrowhead now is: put it on another straight cell)
+        const q = P.find((p) => !p.cross && !p.wall && '-|'.includes(at(p)));
+        if (!q) return { error: 'This line is too short to be dashed (it has no straight part)' };
+        g[q.r][q.c] = at(q) === '-' ? '=' : ':';
+      }
+      return { text: this.fromGridState(state), cursorR: r, cursorC: c };
     }
 
     /** Blanks the rectangle (overwrite mode cut / delete): nothing else moves. */
