@@ -4237,12 +4237,11 @@
         const q = P[i === 0 ? 1 : i - 1];
         return q ? q.r === P[i].r : true;
       };
-      const straight = (i) => (horizAt(i) ? (dashed ? '=' : '-') : (dashed ? ':' : '|'));
-      let dashes = 0;
+      // (a dashed line alternates -=-= or |:|:, as a connection is drawn)
+      const straight = (i) => this.lineChar(horizAt(i), dashed, i);
       P.forEach((p, i) => {
         if (p.cross || p.wall || !'-=|:'.includes(p.ch)) return;
         g[p.r][p.c] = straight(i);
-        if ('=:'.includes(g[p.r][p.c])) dashes++;
       });
       for (const k of [0, 1]) {
         const i = k ? n - 1 : 0;
@@ -4264,10 +4263,26 @@
           g[p.r][p.c] = isHead && (p.ch === want || (want === 'v' && p.ch === 'V')) ? p.ch : want;
         } else if (isHead) {
           g[p.r][p.c] = straight(i);
-          if ('=:'.includes(g[p.r][p.c])) dashes++;
         }
       }
-      if (dashed && !dashes) return { error: 'This line is too short to be dashed (it has no straight part)' };
+      // 2. the finished line: each arrowhead has a straight cell of line behind it (plain
+      // ditaa needs that shaft), and a dashed line still has a dash
+      const at = (p) => g[p.r][p.c];
+      for (const k of [0, 1]) {
+        const i = k ? n - 1 : 0;
+        if (!'<>^vV'.includes(at(P[i]))) continue;
+        const q = P[k ? n - 2 : 1];
+        if (!q || !'-=|:'.includes(at(q))) {
+          return { error: heads[0] && heads[1] ? 'This line is too short for an arrowhead at both ends: each needs a cell of line behind it'
+            : 'There’s no room for an arrowhead there: it needs a straight cell of line behind it' };
+        }
+      }
+      if (dashed && !P.some((p) => !p.cross && !p.wall && '=:'.includes(at(p)))) {
+        // (the dash went where an arrowhead now is: put it on another straight cell)
+        const q = P.find((p) => !p.cross && !p.wall && '-|'.includes(at(p)));
+        if (!q) return { error: 'This line is too short to be dashed (it has no straight part)' };
+        g[q.r][q.c] = at(q) === '-' ? '=' : ':';
+      }
       return { text: this.fromGridState(state), cursorR: r, cursorC: c };
     }
 

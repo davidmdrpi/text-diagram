@@ -1230,7 +1230,7 @@ test('with a line selected the style buttons restyle it; one color button cycles
     await page.click('#toggle-conn-arrow');
     assert.equal(await row(), '| A     +--------->+ B     |', 'one again, on the end it was on');
     await page.click('#toggle-conn-dashed');
-    assert.equal(await row(), '| A     +=========>+ B     |', 'dashed');
+    assert.equal(await row(), '| A     +=-=-=-=-=>+ B     |', 'dashed: alternating, as connections are drawn');
     assert.equal(await page.textContent('#toggle-conn-dashed'), '┄┄');
     await page.click('#toggle-conn-dashed');
     assert.equal(await row(), '| A     +--------->+ B     |', 'solid');
@@ -1311,6 +1311,37 @@ test('select a box’s wall (caret on it, near it, or a click in the preview): +
     await clickCell(0, 0);
     await page.click('#resize-grow');
     assert.match(await page.textContent('#error-banner'), /Click a box’s wall/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('+ keeps growing the same box (not a box inside it); a short line skips "both arrowheads"', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    const set = (t) => page.evaluate((v) => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = v;
+      ed.dispatchEvent(new Event('input'));
+    }, t);
+    await set(['+---------------+', '|               |', '|    +-----+    |', '|    | in  |    |', '|    +-----+    |', '|               |', '+---------------+'].join('\n'));
+    const rects = async () => (await boxes(page)).map((b) => [b.r1, b.c1, b.r2, b.c2]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const p = await cellXY(page, 3, 16); // the outer box's right wall
+    await page.mouse.click(p.x, p.y);
+    for (let i = 0; i < 3; i++) await page.click('#resize-grow');
+    assert.deepEqual(await rects(), [[0, 0, 6, 22], [2, 5, 4, 11]], 'the outer box grew three times; the inner one is as it was');
+    assert.equal(await page.locator('.wall-sel').count(), 1);
+    // a vertical line of one cell + arrowhead: one → (no room for both) → none → one
+    await set(['+---+', '| A |', '+-+-+', '  |', '  v', '+-+-+', '| B |', '+---+'].join('\n'));
+    const q = await cellXY(page, 3, 2);
+    await page.mouse.click(q.x, q.y);
+    const col = async () => (await page.inputValue('#ascii-editor')).split('\n').slice(3, 5).map((l) => l[2]).join('');
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await col(), '||', 'no room for two: no arrowhead');
+    assert.match(await page.textContent('#toast-indicator'), /no arrowhead.*too short/i);
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await col(), '|v', 'one again, where it was');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

@@ -2942,3 +2942,23 @@ test('a nested decision diamond widens into an attached arrow, keeping its centr
   assert.ok(q(one), one);
   assert.match(Grid2DEditor.resizeBoxSide(one, q(one), 2, 0, null).error, /too short/, one);
 });
+
+/* ---------------- PR 19 review 2: restyling lines ---------------- */
+
+test('restyling a line never leaves an arrowhead without its shaft; dashed alternates as drawn', () => {
+  const G = Grid2DEditor;
+  const v = ['+---+', '| A |', '+-+-+', '  |', '  v', '+-+-+', '| B |', '+---+'].join('\n');
+  assert.match(G.setLineStyle(v, 3, 2, { heads: [true, true] }).error, /too short for an arrowhead at both ends/);
+  assert.ok(!G.setLineStyle(v, 3, 2, { heads: [false, false] }).error, 'no arrowhead is fine');
+  const h = '+---+  +---+\n| A +=>+ B |\n+---+  +---+';
+  assert.match(G.setLineStyle(h, 1, 5, { heads: [true, true] }).error, /too short/);
+  // dashed, as a connection is drawn: alternating; and two arrowheads keep a dash between them
+  const t = '+---+   +---+\n| A +-->+ B |\n+---+   +---+';
+  const d = G.setLineStyle(t, 1, 5, { dashed: true });
+  assert.equal(d.text.split('\n')[1], '| A +-=>+ B |');
+  const both = G.setLineStyle(d.text, 1, 5, { heads: [true, true] });
+  assert.equal(both.text.split('\n')[1], '| A +<=>+ B |');
+  assert.equal(G.lineStyle(both.text, 1, 5).dashed, true);
+  const long = '+---+          +---+\n| A +--------->+ B |\n+---+          +---+';
+  assert.equal(G.setLineStyle(long, 1, 8, { dashed: true }).text.split('\n')[1], '| A +=-=-=-=-=>+ B |', 'alternating');
+});

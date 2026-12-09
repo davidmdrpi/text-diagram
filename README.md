@@ -211,8 +211,9 @@ same wall that can is used. Two toolbar toggles set the style for every connecti
 dashed `┄┄`; and arrowhead at the end `─▸`, arrowheads at both ends `◂─▸`, or plain line `──`
 (click to go round the three). With a line selected (the caret on it, or a click on it in the
 preview) the same two buttons show that line's style and change it: solid ↔ dashed, and one
-arrowhead → both ends → none → one again (on the end it was on), and new connections take that
-style too. Everything drawn is plain ditaa: a dashed line alternates `-=-=`
+arrowhead → both ends → none → one again (on the end it was on; a line too short for two
+arrowheads, each with a cell of line behind it, goes straight to none), and new connections take
+that style too. Restyled dashed lines alternate `-=-=` like drawn ones. Everything drawn is plain ditaa: a dashed line alternates `-=-=`
 (or `|:|:`), and an arrowhead always has a straight shaft (boxes one character apart have no room
 for an arrow, only a plain line; where the start of a two-headed line has no room for one, it gets
 the end's arrowhead only, and the status line says so).

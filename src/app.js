@@ -258,10 +258,32 @@
     const dh = across ? 0 : grow ? 1 : -1;
     const res = Grid2DEditor.resizeBoxSide(editor.value, box, dw, dh, side === 'left' || side === 'top' ? side : null);
     const arrow = { left: '←', right: '→', top: '↑', bottom: '↓' }[side];
-    applyGridOperationResult(res, `${grow ? 'Grew' : 'Shrank'} the box: ${side} wall ${grow ? arrow : { left: '→', right: '←', top: '↓', bottom: '↑' }[side]}`);
-    // the same wall stays selected, so pressing again keeps going
     if (res && !res.error) {
-      wallSel = { text: editor.value, idx: editor.selectionStart, side };
+      // the same wall of the same box stays selected, so pressing again keeps going: find
+      // the resized box (its new size, around the caret the resize left), and put the caret
+      // just inside the moved wall, clear of any box inside it
+      const boxes = new DitaaParser({ extensions: true }).parse(res.text).boxes;
+      const W = box.c2 - box.c1 + 1 + dw, H = box.r2 - box.r1 + 1 + dh;
+      const nb = boxes.filter((b) => b.c2 - b.c1 + 1 === W && b.r2 - b.r1 + 1 === H
+        && res.cursorR >= b.r1 && res.cursorR <= b.r2 && res.cursorC >= b.c1 && res.cursorC <= b.c2)[0];
+      if (nb) {
+        const inner = boxes.filter((b) => b !== nb && b.r1 >= nb.r1 && b.c1 >= nb.c1 && b.r2 <= nb.r2 && b.c2 <= nb.c2);
+        const clear = (r, c) => !inner.some((b) => r >= b.r1 && r <= b.r2 && c >= b.c1 && c <= b.c2);
+        const along = across ? [nb.r1 + 1, nb.r2 - 1] : [nb.c1 + 1, nb.c2 - 1];
+        const at = { left: nb.c1 + 1, right: nb.c2 - 1, top: nb.r1 + 1, bottom: nb.r2 - 1 }[side];
+        const mid = Math.floor((along[0] + along[1]) / 2);
+        for (let k = 0; k <= along[1] - along[0]; k++) {
+          const v = mid + (k % 2 ? -1 : 1) * Math.ceil(k / 2);
+          if (v < along[0] || v > along[1]) continue;
+          const [r, c] = across ? [v, at] : [at, v];
+          if (clear(r, c)) { res.cursorR = r; res.cursorC = c; break; }
+        }
+        const idx = Grid2DEditor.getIndexFromRowCol(res.text, res.cursorR, res.cursorC);
+        wallSel = { text: res.text, idx, side, rect: { r1: nb.r1, c1: nb.c1, r2: nb.r2, c2: nb.c2 } };
+      }
+    }
+    applyGridOperationResult(res, `${grow ? 'Grew' : 'Shrank'} the box: ${side} wall ${grow ? arrow : { left: '→', right: '←', top: '↓', bottom: '↑' }[side]}`);
+    if (res && !res.error) {
       paintOverlay();
       repaintSelectionIfChanged();
     }
@@ -435,6 +457,11 @@
    *************************************************************************/
   function detectActiveBoxAtCursor() {
     if (!lastAst) return -1;
+    if (wallSel && wallSel.rect && wallSel.text === editor.value && wallSel.idx === editor.selectionStart) {
+      const R = wallSel.rect;
+      const i = lastAst.boxes.findIndex((b) => b.r1 === R.r1 && b.c1 === R.c1 && b.r2 === R.r2 && b.c2 === R.c2);
+      if (i !== -1) return i;
+    }
     const { r, c } = getCursorRC();
     // Prefer the innermost (smallest) box under the caret
     let best = -1;
@@ -766,7 +793,8 @@
       const pp = makeParser();
       const x = pt.x / pp.cellW, y = pt.y / pp.cellH;
       const d = { right: box.c2 + 1 - x, bottom: (box.r2 + 1 - y) * 2, left: x - box.c1, top: (y - box.r1) * 2 };
-      wallSel = { text: editor.value, idx: charIdx, side: ['right', 'bottom', 'left', 'top'].reduce((a, k) => (d[k] < d[a] ? k : a)) };
+      wallSel = { text: editor.value, idx: charIdx, side: ['right', 'bottom', 'left', 'top'].reduce((a, k) => (d[k] < d[a] ? k : a)),
+        rect: { r1: box.r1, c1: box.c1, r2: box.r2, c2: box.c2 } };
     }
     onCaretMove();
     showToast(`Selected box #${idx + 1}${wallSel ? `, its ${wallSel.side} wall: + / − move it out / in` : ''}; the arrows (or Alt+Arrows) move the box`);
@@ -1325,12 +1353,20 @@
   function restyleSelectedLine(change) {
     const l = selectedLine();
     const st = selectedLineStyle();
-    const res = Grid2DEditor.setLineStyle(editor.value, l.r, l.c, change(st));
+    // (a list: the first style that works; e.g. no room for two arrowheads → none)
+    const tries = [].concat(change(st));
+    let res;
+    let skipped = '';
+    for (const style of tries) {
+      res = Grid2DEditor.setLineStyle(editor.value, l.r, l.c, style);
+      if (!res.error) break;
+      skipped = skipped || res.error;
+    }
     if (res.error) return showError(res.error);
     const after = Grid2DEditor.lineStyle(res.text, l.r, l.c);
     if (after) { conn.dashed = after.dashed; conn.arrow = arrowOf(after.heads); }
     const what = after ? `${after.dashed ? 'dashed' : 'solid'}, ${({ both: 'arrowheads at both ends', true: 'arrowhead', false: 'no arrowhead' })[String(arrowOf(after.heads))]}` : '';
-    applyGridOperationResult({ ...res, cursorR: l.r, cursorC: l.c }, `Line: ${what}`);
+    applyGridOperationResult({ ...res, cursorR: l.r, cursorC: l.c }, `Line: ${what}${skipped ? ` (${skipped.replace(/:.*$/, '').toLowerCase()})` : ''}`);
   }
   dashedBtn.addEventListener('click', () => {
     if (selectedLineStyle()) return restyleSelectedLine((st) => ({ dashed: !st.dashed }));
@@ -1344,7 +1380,7 @@
         const n = st.heads.filter(Boolean).length;
         if (n === 1) {
           headMemory.set(lineId(st), cells[st.heads[0] ? 0 : cells.length - 1]);
-          return { heads: [true, true] };
+          return [{ heads: [true, true] }, { heads: [false, false] }];
         }
         if (n === 2) return { heads: [false, false] };
         // one arrowhead again: where it was; else into the box when only one end is on one;
