@@ -1209,3 +1209,44 @@ test('lines can be selected like boxes (in the editor or the preview) and the ar
     await browser.close();
   }
 });
+
+test('with a line selected the style buttons restyle it; one color button cycles a box through the colors', { skip }, async () => {
+  const { browser, page, errors } = await openPage();
+  try {
+    await page.evaluate(() => {
+      const ed = document.getElementById('ascii-editor');
+      ed.value = ['+-------+          +-------+', '| A     +--------->+ B     |', '+-------+          +-------+'].join('\n');
+      ed.dispatchEvent(new Event('input'));
+    });
+    const row = async () => (await page.inputValue('#ascii-editor')).split('\n')[1];
+    const p = await cellXY(page, 1, 12);
+    await page.mouse.click(p.x, p.y); // the caret on the line selects it
+    assert.equal(await page.textContent('#toggle-conn-arrow'), '─▸', 'the button shows the line’s style');
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await row(), '| A     +<-------->+ B     |', 'arrowheads at both ends');
+    assert.equal(await page.textContent('#toggle-conn-arrow'), '◂─▸');
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await row(), '| A     +----------+ B     |', 'none');
+    await page.click('#toggle-conn-arrow');
+    assert.equal(await row(), '| A     +--------->+ B     |', 'one again, on the end it was on');
+    await page.click('#toggle-conn-dashed');
+    assert.equal(await row(), '| A     +=========>+ B     |', 'dashed');
+    assert.equal(await page.textContent('#toggle-conn-dashed'), '┄┄');
+    await page.click('#toggle-conn-dashed');
+    assert.equal(await row(), '| A     +--------->+ B     |', 'solid');
+    // a box: one button goes through the six colors, then none
+    const q = await cellXY(page, 1, 3);
+    await page.mouse.click(q.x, q.y);
+    const seen = [];
+    for (let i = 0; i < 7; i++) {
+      await page.click('#color-cycle');
+      const m = (await page.inputValue('#ascii-editor')).split('\n')[1].match(/c(BLU|GRE|YEL|RED|PNK|BLK)/);
+      seen.push(m ? m[0] : 'none');
+    }
+    assert.deepEqual(seen, ['cBLU', 'cGRE', 'cYEL', 'cRED', 'cPNK', 'cBLK', 'none']);
+    assert.match(await page.getAttribute('#color-cycle', 'title'), /none.*Click for blue/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});

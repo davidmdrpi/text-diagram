@@ -4194,6 +4194,83 @@
       return this.guardOtherBoxes(rawText, res, 'move the line');
     }
 
+    /**
+     * The style of the line through (r, c): { dashed, heads: [atStart, atEnd] } (an arrowhead
+     * at either end), or null when there is no line there.
+     */
+    static lineStyle(rawText, r, c) {
+      const t = this.traceLine(rawText, r, c);
+      if (!t) return null;
+      const P = t.cells;
+      return {
+        dashed: P.some((p) => !p.cross && !p.wall && '=:'.includes(p.ch)),
+        heads: [P[0], P[P.length - 1]].map((p) => '<>^vV'.includes(p.ch)),
+        ends: t.ends.map((e) => e.kind),
+        cells: P.map((p) => `${p.r},${p.c}`).join(' ')
+      };
+    }
+
+    /**
+     * Restyles the line through (r, c): style.dashed (all its straight runs '=' / ':', or
+     * '-' / '|'), style.heads [atStart, atEnd] (an arrowhead pointing out of each end, or
+     * not). Bends, crossings and points on walls stay as they are. Returns
+     * { text, cursorR, cursorC } or { error }.
+     */
+    static setLineStyle(rawText, r, c, style = {}) {
+      const t = this.traceLine(rawText, r, c);
+      if (!t) return { error: 'Put the caret on a line (not where lines meet) to change its style' };
+      const P = t.cells;
+      const n = P.length;
+      const cur = this.lineStyle(rawText, r, c);
+      const dashed = style.dashed === undefined ? cur.dashed : style.dashed;
+      const heads = style.heads || cur.heads;
+      const state = this.toGridState(rawText);
+      const g = state.grid;
+      const DIRS = [[-1, 0], [0, 1], [1, 0], [0, -1]];
+      const dirOf = (p, q) => DIRS.findIndex(([y, x]) => y === Math.sign(q.r - p.r) && x === Math.sign(q.c - p.c));
+      const HEAD = ['^', '>', 'v', '<'];
+      // which way a cell runs: from its character, or (an arrowhead) from its neighbour in the line
+      const horizAt = (i) => {
+        const ch = P[i].ch;
+        if ('-=<>'.includes(ch)) return true;
+        if ('|:^vV'.includes(ch)) return false;
+        const q = P[i === 0 ? 1 : i - 1];
+        return q ? q.r === P[i].r : true;
+      };
+      const straight = (i) => (horizAt(i) ? (dashed ? '=' : '-') : (dashed ? ':' : '|'));
+      let dashes = 0;
+      P.forEach((p, i) => {
+        if (p.cross || p.wall || !'-=|:'.includes(p.ch)) return;
+        g[p.r][p.c] = straight(i);
+        if ('=:'.includes(g[p.r][p.c])) dashes++;
+      });
+      for (const k of [0, 1]) {
+        const i = k ? n - 1 : 0;
+        const p = P[i];
+        const isHead = '<>^vV'.includes(p.ch);
+        if (p.cross || p.wall || (!isHead && !'-=|:'.includes(p.ch))) {
+          if (heads[k]) return { error: 'There’s no room for an arrowhead at that end of the line (it ends in a bend or a crossing)' };
+          continue;
+        }
+        if (n === 1 && heads[0] && heads[1]) return { error: 'This line is one cell long: it has room for one arrowhead' };
+        if (heads[k]) {
+          // pointing out of the line: from its neighbour (or towards the wall it ends on)
+          const e = t.ends[k];
+          let d;
+          if (n > 1) d = dirOf(P[k ? n - 2 : 1], p);
+          else if (e.kind === 'wall' || e.kind === 'join') d = dirOf(p, e);
+          else d = horizAt(i) ? (k ? 1 : 3) : (k ? 2 : 0);
+          const want = HEAD[d];
+          g[p.r][p.c] = isHead && (p.ch === want || (want === 'v' && p.ch === 'V')) ? p.ch : want;
+        } else if (isHead) {
+          g[p.r][p.c] = straight(i);
+          if ('=:'.includes(g[p.r][p.c])) dashes++;
+        }
+      }
+      if (dashed && !dashes) return { error: 'This line is too short to be dashed (it has no straight part)' };
+      return { text: this.fromGridState(state), cursorR: r, cursorC: c };
+    }
+
     /** Blanks the rectangle (overwrite mode cut / delete): nothing else moves. */
     static clearBlock(rawText, b) {
       const blank = Array(b.r2 - b.r1 + 1).fill(' '.repeat(b.c2 - b.c1 + 1)).join('\n');

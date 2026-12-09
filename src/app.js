@@ -194,6 +194,8 @@
   let virtualCursor = null;
   // Connection style (toolbar toggles) and a pending start point (see CONNECTIONS below)
   const conn = { dashed: false, arrow: true, pending: null, pendingText: null };
+  // (set up with the toolbar's style and color buttons below: they follow the selection)
+  let syncStyleButtons = null;
 
   function makeParser() {
     return new DitaaParser({
@@ -1244,12 +1246,118 @@
     arrowBtn.setAttribute('aria-pressed', conn.arrow === 'both' ? 'mixed' : String(conn.arrow));
     try { localStorage.setItem('text-diagram.conn', JSON.stringify({ dashed: conn.dashed, arrow: conn.arrow })); } catch (_) { /* ignore */ }
   }
-  dashedBtn.addEventListener('click', () => { conn.dashed = !conn.dashed; renderConnToggles(); });
+  /*
+   * With a line selected (the caret on it, or a click on it in the preview) the two buttons
+   * show that line's style, and clicking them restyles it: solid / dashed, and arrowhead at
+   * one end → both ends → none. Its style becomes the style of new connections too.
+   * Otherwise they set the style of new connections.
+   */
+  let styleCache = null;
+  function selectedLineStyle() {
+    const l = selectedLine();
+    if (!l) return null;
+    if (styleCache && styleCache.text === editor.value && styleCache.key === `${l.r},${l.c}`) return styleCache.style;
+    styleCache = { text: editor.value, key: `${l.r},${l.c}`, style: Grid2DEditor.lineStyle(editor.value, l.r, l.c) };
+    return styleCache.style;
+  }
+  const arrowOf = (heads) => (heads[0] && heads[1] ? 'both' : heads[0] || heads[1]);
+  // the end a line's single arrowhead was on, by the line's cells, for when it comes back
+  const headMemory = new Map();
+  const lineId = (st) => st.cells.split(' ').sort().join(' ');
+  function restyleSelectedLine(change) {
+    const l = selectedLine();
+    const st = selectedLineStyle();
+    const res = Grid2DEditor.setLineStyle(editor.value, l.r, l.c, change(st));
+    if (res.error) return showError(res.error);
+    const after = Grid2DEditor.lineStyle(res.text, l.r, l.c);
+    if (after) { conn.dashed = after.dashed; conn.arrow = arrowOf(after.heads); }
+    const what = after ? `${after.dashed ? 'dashed' : 'solid'}, ${({ both: 'arrowheads at both ends', true: 'arrowhead', false: 'no arrowhead' })[String(arrowOf(after.heads))]}` : '';
+    applyGridOperationResult({ ...res, cursorR: l.r, cursorC: l.c }, `Line: ${what}`);
+  }
+  dashedBtn.addEventListener('click', () => {
+    if (selectedLineStyle()) return restyleSelectedLine((st) => ({ dashed: !st.dashed }));
+    conn.dashed = !conn.dashed;
+    renderConnToggles();
+  });
   arrowBtn.addEventListener('click', () => {
+    if (selectedLineStyle()) {
+      return restyleSelectedLine((st) => {
+        const cells = st.cells.split(' ');
+        const n = st.heads.filter(Boolean).length;
+        if (n === 1) {
+          headMemory.set(lineId(st), cells[st.heads[0] ? 0 : cells.length - 1]);
+          return { heads: [true, true] };
+        }
+        if (n === 2) return { heads: [false, false] };
+        // one arrowhead again: where it was; else into the box when only one end is on one;
+        // else the end further right (or down), the usual way a diagram reads
+        const was = headMemory.get(lineId(st));
+        let k;
+        if (was) k = cells[0] === was ? 0 : 1;
+        else if ((st.ends[0] === 'wall') !== (st.ends[1] === 'wall')) k = st.ends[0] === 'wall' ? 0 : 1;
+        else {
+          const [a, b] = [cells[0], cells[cells.length - 1]].map((x) => x.split(',').map(Number));
+          k = a[1] > b[1] || (a[1] === b[1] && a[0] > b[0]) ? 0 : 1;
+        }
+        return { heads: [k === 0, k === 1] };
+      });
+    }
     conn.arrow = conn.arrow === true ? 'both' : conn.arrow === 'both' ? false : true;
     renderConnToggles();
   });
   renderConnToggles();
+
+  /*
+   * One color button: it shows the selected box's color, and each click moves the box on to
+   * the next of ditaa's six named colors, then back to none.
+   */
+  const COLORS = [['cBLU', '#3b82f6', 'blue'], ['cGRE', '#22c55e', 'green'], ['cYEL', '#eab308', 'yellow'],
+    ['cRED', '#ef4444', 'red'], ['cPNK', '#ec4899', 'pink'], ['cBLK', '#334155', 'black']];
+  const colorBtn = $('color-cycle');
+  const nextColor = (key) => {
+    const i = COLORS.findIndex(([k]) => k === key);
+    return i === -1 ? COLORS[0] : COLORS[i + 1] || null;
+  };
+  function renderColorButton() {
+    const b = activeBox();
+    const cur = b ? COLORS.find(([k]) => k === b.colorKey) : null;
+    const custom = b && !cur && b.customHex;
+    colorBtn.style.background = cur ? cur[1] : custom || 'repeating-linear-gradient(45deg,#1e293b 0 3px,#475569 3px 5px)';
+    const next = nextColor(cur ? cur[0] : null);
+    colorBtn.title = !b ? 'Box color: click inside a box first, then click to go through blue, green, yellow, red, pink, black and none'
+      : `Box color: ${cur ? `${cur[2]} (${cur[0]})` : custom ? custom : 'none'}. Click for ${next ? `${next[2]} (${next[0]})` : 'no color'}`;
+    colorBtn.setAttribute('aria-label', colorBtn.title);
+  }
+  colorBtn.addEventListener('click', () => {
+    const box = activeBox();
+    if (!box) return showError('Click inside a box first to color it');
+    const cur = COLORS.find(([k]) => k === box.colorKey);
+    const next = nextColor(cur ? cur[0] : null);
+    const res = next ? Grid2DEditor.toggleTag(editor.value, box, next[0]) : Grid2DEditor.toggleTag(editor.value, box, cur[0]);
+    applyGridOperationResult(res, next ? `Color: ${next[2]} (${next[0]})` : 'No color');
+  });
+
+  // (switched on once the whole app is set up: it reads the selection state declared later)
+  const syncNow = () => {
+    const st = selectedLineStyle();
+    if (st) {
+      const arrow = arrowOf(st.heads);
+      dashedBtn.textContent = st.dashed ? '┄┄' : '──';
+      dashedBtn.title = `Selected line: ${st.dashed ? 'dashed (click for solid)' : 'solid (click for dashed)'}`;
+      dashedBtn.setAttribute('aria-pressed', String(st.dashed));
+      arrowBtn.textContent = arrow === 'both' ? '◂─▸' : arrow ? '─▸' : '──';
+      arrowBtn.title = `Selected line: ${arrow === 'both' ? 'arrowheads at both ends (click for none)' : arrow ? 'an arrowhead (click for both ends)' : 'no arrowhead (click to add one)'}`;
+      arrowBtn.setAttribute('aria-pressed', arrow === 'both' ? 'mixed' : String(arrow));
+      dashedBtn.classList.add('ring-1', 'ring-sky-400');
+      arrowBtn.classList.add('ring-1', 'ring-sky-400');
+    } else {
+      dashedBtn.classList.remove('ring-1', 'ring-sky-400');
+      arrowBtn.classList.remove('ring-1', 'ring-sky-400');
+      renderConnToggles();
+    }
+    renderColorButton();
+  };
+  queueMicrotask(() => { syncStyleButtons = syncNow; syncNow(); });
 
   // A pending start belongs to the exact diagram it was placed in: any change to the text
   // (an edit, undo/redo, Clear, loading an example) cancels it, so it can never silently
@@ -1485,6 +1593,7 @@
 
   /** Draws the block selection, and in overwrite mode a block caret on the cell it replaces. */
   function paintOverlay() {
+    if (syncStyleButtons) syncStyleButtons();
     if (!overlay) return;
     const showCaret = modes.overwrite && document.activeElement === editor && editor.selectionStart === editor.selectionEnd && !blockSel;
     const showVirtual = !modes.overwrite && document.activeElement === editor && !blockSel && caretInBlankSpace();

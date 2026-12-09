@@ -21,7 +21,9 @@ Click a box or a line (in the text or the preview) to select it, then:
 | --- | --- | --- |
 | Move box, line (or the selected block) | ← ↑ ↓ → | `Alt+Arrows` |
 | Resize box (on the side the caret is near) | +W −W +H −H | `Alt+Shift+Arrows` |
-| Toggle shape / color tag | `{c}` `{s}` `{d}` `cBLU` … | |
+| Toggle shape tag | `{c}` `{s}` `{d}` | |
+| Box color: blue → green → yellow → red → pink → black → none | the color swatch (shows the box's color) | |
+| Selected line: solid ↔ dashed; arrowhead → both ends → none | `──` / `┄┄`, `─▸` / `◂─▸` / `──` | |
 | Delete the block selection, or the line / box at the caret | ⌫ | right-click → *Delete …* |
 | Undo / redo | ↶ ↷ | `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) |
 
@@ -205,7 +207,10 @@ the end's row instead. Where it has to cross a container's wall, or another line
 crossing becomes a `+`. If the exact end cell can't be reached cleanly, the nearest cell on the
 same wall that can is used. Two toolbar toggles set the style for every connection: solid `──` or
 dashed `┄┄`; and arrowhead at the end `─▸`, arrowheads at both ends `◂─▸`, or plain line `──`
-(click to go round the three). Everything drawn is plain ditaa: a dashed line alternates `-=-=`
+(click to go round the three). With a line selected (the caret on it, or a click on it in the
+preview) the same two buttons show that line's style and change it: solid ↔ dashed, and one
+arrowhead → both ends → none → one again (on the end it was on), and new connections take that
+style too. Everything drawn is plain ditaa: a dashed line alternates `-=-=`
 (or `|:|:`), and an arrowhead always has a straight shaft (boxes one character apart have no room
 for an arrow, only a plain line; where the start of a two-headed line has no room for one, it gets
 the end's arrowhead only, and the status line says so).
